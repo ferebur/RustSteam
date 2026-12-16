@@ -1,0 +1,160 @@
+// RustSteam — minimal dark window with sidebar navigation.
+
+import { LineEdit } from "std-widgets.slint";
+
+export enum Section {
+    library,
+    downloads,
+    settings,
+}
+
+// Sidebar navigation item.
+component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    callback clicked;
+
+    property <bool> hovered: touch_area.has-hover;
+
+    background: root.active ? #2b2b2f : root.hovered ? #232326 : transparent;
+
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+
+        Text {
+            text: root.label;
+            color: root.active ? #ffffff : #b4b4b8;
+            font-size: 13px;
+            vertical-alignment: center;
+        }
+    }
+
+    touch_area := TouchArea {
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "RustSteam";
+    preferred-width: 960px;
+    preferred-height: 600px;
+    background: #1e1e21;
+
+    in-out property <Section> active_section: Section.library;
+    in-out property <string> search_text;
+
+    callback nav_clicked(Section);
+
+    HorizontalLayout {
+        spacing: 0;
+
+        // --- Sidebar ---
+        Rectangle {
+            width: 200px;
+            background: #17171a;
+
+            VerticalLayout {
+                spacing: 0;
+
+                Text {
+                    text: "RustSteam";
+                    color: #ffffff;
+                    font-size: 16px;
+                    font-weight: 700;
+                    height: 48px;
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: #2c2c30;
+                }
+
+                NavItem {
+                    height: 40px;
+                    label: "Библиотека";
+                    active: root.active_section == Section.library;
+                    clicked => { root.nav_clicked(Section.library); }
+                }
+                NavItem {
+                    height: 40px;
+                    label: "Загрузки";
+                    active: root.active_section == Section.downloads;
+                    clicked => { root.nav_clicked(Section.downloads); }
+                }
+                NavItem {
+                    height: 40px;
+                    label: "Настройки";
+                    active: root.active_section == Section.settings;
+                    clicked => { root.nav_clicked(Section.settings); }
+                }
+
+                Rectangle { vertical-stretch: 1; }
+            }
+        }
+
+        // --- Main content ---
+        Rectangle {
+            horizontal-stretch: 1;
+            background: #1e1e21;
+
+            VerticalLayout {
+                spacing: 0;
+
+                // Header with search
+                Rectangle {
+                    height: 56px;
+                    background: #1e1e21;
+
+                    HorizontalLayout {
+                        padding-left: 20px;
+                        padding-right: 20px;
+                        spacing: 12px;
+
+                        Text {
+                            text: root.active_section == Section.library ? "Библиотека"
+                                : root.active_section == Section.downloads ? "Загрузки"
+                                : "Настройки";
+                            font-size: 18px;
+                            font-weight: 600;
+                            color: #ffffff;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+
+                        Rectangle {
+                            width: 240px;
+                            vertical-stretch: 0;
+
+                            LineEdit {
+                                placeholder-text: "Поиск...";
+                                text <=> root.search_text;
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: #2c2c30;
+                }
+
+                // Section content placeholder
+                Text {
+                    text: root.active_section == Section.library ? "Список игр появится на следующем этапе."
+                        : root.active_section == Section.downloads ? "Загрузки появятся на следующем этапе."
+                        : "Настройки появятся на следующем этапе.";
+                    color: #8a8a90;
+                    font-size: 13px;
+                    vertical-stretch: 1;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}
