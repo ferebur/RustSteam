@@ -111,6 +111,7 @@ pub fn discover_libraries(steam_root: &Path) -> Result<Vec<PathBuf>, DiscoveryEr
 /// Comparison key for deduplication: lowercase text without trailing slashes.
 fn normalize_key(path: &Path) -> String {
     path.to_string_lossy()
+        .replace('/', "\\")
         .trim_end_matches(['\\', '/'])
         .to_lowercase()
 }
@@ -222,8 +223,11 @@ mod tests {
         // The same library as `lib`, but uppercased and with a trailing
         // slash; deduplication must recognise it as the same folder.
         let duplicate = PathBuf::from(format!("{}\\", lib.to_string_lossy().to_uppercase()));
+        // The same library as `lib`, but with forward slashes instead of
+        // backslashes; deduplication must recognise it as the same folder.
+        let slash_duplicate = PathBuf::from(lib.to_string_lossy().replace('\\', "/"));
 
-        write_library_folders_vdf(&root, &[&lib, &duplicate, &missing]);
+        write_library_folders_vdf(&root, &[&lib, &duplicate, &slash_duplicate, &missing]);
 
         let result = discover_libraries(&root).unwrap();
 
