@@ -46,7 +46,7 @@ impl fmt::Display for ParseError {
         match self {
             ParseError::UnexpectedEof => write!(f, "unexpected end of input"),
             ParseError::UnexpectedChar(ch) => write!(f, "unexpected character {ch:?}"),
-            ParseError::MissingRootKey => write!(f, "missing \"libraryfolders\" key"),
+            ParseError::MissingRootKey => write!(f, "missing root key"),
             ParseError::InvalidEntry(what) => write!(f, "invalid entry: {what}"),
         }
     }
@@ -72,7 +72,7 @@ impl Value {
 
 /// A lexical token. Commas are skipped by the tokenizer like whitespace.
 #[derive(Debug)]
-enum Token {
+pub(crate) enum Token {
     OpenBrace,
     CloseBrace,
     Str(String),
@@ -136,7 +136,7 @@ fn is_numeric_key(key: &str) -> bool {
 }
 
 /// Splits VDF text into tokens, unescaping quoted strings.
-fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
+pub(crate) fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
     let bytes = input.as_bytes();
     let mut tokens = Vec::new();
     let mut i = 0;

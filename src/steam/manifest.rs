@@ -1,0 +1,343 @@
+//! Parsing of Steam's per-game `appmanifest_*.acf` files.
+//!
+//! Every game has a manifest in `<library>\steamapps\appmanifest_<appid>.acf`.
+//! The file is VDF with a single root object `"AppState"`; only the fields
+//! listed below are read and everything else is ignored:
+//!
+//! ```text
+//! "AppState"
+//! {
+//!     "appid"      "440"
+//!     "name"       "Team Fortress 2"
+//!     "installdir" "Team Fortress 2"
+//!     "StateFlags" "4"
+//! }
+//! ```
+//!
+//! [`parse_app_manifest`] is pure and works on a `&str` only.
+//! [`scan_installed_games`] walks the given library folders, collects the
+//! manifests of fully installed games and returns them sorted by name.
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::PathBuf;
+
+use crate::steam::library::{tokenize, ParseError, Token};
+
+const STEAM_APPS_DIR: &str = "steamapps";
+const MANIFEST_PREFIX: &str = "appmanifest_";
+const MANIFEST_SUFFIX: &str = ".acf";
+const APP_STATE_KEY: &str = "AppState";
+/// Bit in `StateFlags` that marks a game as fully installed.
+const STATE_FLAGS_FULLY_INSTALLED: u32 = 4;
+
+/// The fields of an `appmanifest_*.acf` file that RustSteam reads.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AppManifest {
+    /// Steam application id (`appid`).
+    pub app_id: u32,
+    /// Display name of the game (`name`).
+    pub name: String,
+    /// Install directory inside the library (`installdir`).
+    pub install_dir: String,
+    /// Size on disk in bytes (`SizeOnDisk`); `0` when missing or unparsable.
+    pub size_on_disk: u64,
+    /// Last played timestamp (`LastPlayed`); `None` when missing.
+    pub last_played: Option<u64>,
+    /// Raw `StateFlags` value; `0` when missing or unparsable.
+    pub state_flags: u32,
+}
+
+impl AppManifest {
+    /// A game counts as fully installed when bit 4 of `StateFlags` is set.
+    fn is_fully_installed(&self) -> bool {
+        self.state_flags & STATE_FLAGS_FULLY_INSTALLED != 0
+    }
+}
+
+/// A game found in a library, together with the library it lives in.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InstalledGame {
+    /// Steam application id.
+    pub app_id: u32,
+    /// Display name of the game.
+    pub name: String,
+    /// Install directory inside the library.
+    pub install_dir: String,
+    /// Size on disk in bytes.
+    pub size_on_disk: u64,
+    /// Last played timestamp, if ever played.
+    pub last_played: Option<u64>,
+    /// Library folder the game belongs to.
+    pub library: PathBuf,
+}
+
+/// Parses the content of an `appmanifest_*.acf` file.
+///
+/// Reads the `"AppState"` object and extracts `appid`, `name`, `installdir`,
+/// `SizeOnDisk`, `LastPlayed` and `StateFlags`; every other field is ignored.
+/// `appid`, `name` and `installdir` are required — a missing or unparsable
+/// `appid` is reported as [`ParseError::InvalidEntry`]. All numbers are
+/// strings in the file; unparsable optional numbers fall back to `0` / `None`.
+pub fn parse_app_manifest(acf: &str) -> Result<AppManifest, ParseError> {
+    let tokens = tokenize(acf)?;
+    let fields = app_state_fields(&tokens)?;
+
+    let mut app_id: Option<u32> = None;
+    let mut name: Option<String> = None;
+    let mut install_dir: Option<String> = None;
+    let mut size_on_disk = 0u64;
+    let mut last_played: Option<u64> = None;
+    let mut state_flags = 0u32;
+
+    for (key, value) in &fields {
+        if key.eq_ignore_ascii_case("appid") {
+            app_id = value.parse().ok();
+        } else if key.eq_ignore_ascii_case("name") {
+            name = Some(value.clone());
+        } else if key.eq_ignore_ascii_case("installdir") {
+            install_dir = Some(value.clone());
+        } else if key.eq_ignore_ascii_case("sizeondisk") {
+            size_on_disk = value.parse().unwrap_or(0);
+        } else if key.eq_ignore_ascii_case("lastplayed") {
+            last_played = value.parse().ok();
+        } else if key.eq_ignore_ascii_case("stateflags") {
+            state_flags = value.parse().unwrap_or(0);
+        }
+    }
+
+    Ok(AppManifest {
+        app_id: app_id.ok_or(ParseError::InvalidEntry("appid"))?,
+        name: name.ok_or(ParseError::InvalidEntry("name"))?,
+        install_dir: install_dir.ok_or(ParseError::InvalidEntry("installdir"))?,
+        size_on_disk,
+        last_played,
+        state_flags,
+    })
+}
+
+/// Scans the given library folders for fully installed games.
+///
+/// For every library, reads `<library>\steamapps\appmanifest_*.acf`, skips
+/// unreadable and broken files, keeps only games whose `StateFlags` bit 4 is
+/// set, deduplicates by app id (the first occurrence wins) and returns the
+/// result sorted by name, case-insensitively.
+pub fn scan_installed_games(libraries: &[PathBuf]) -> Vec<InstalledGame> {
+    let mut games = Vec::new();
+    let mut seen_app_ids = HashSet::new();
+
+    for library in libraries {
+        let Ok(entries) = fs::read_dir(library.join(STEAM_APPS_DIR)) else {
+            continue;
+        };
+        let mut file_names: Vec<String> = entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(MANIFEST_PREFIX) && name.ends_with(MANIFEST_SUFFIX))
+            .collect();
+        file_names.sort();
+
+        for file_name in file_names {
+            let path = library.join(STEAM_APPS_DIR).join(&file_name);
+            let Ok(content) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(manifest) = parse_app_manifest(&content) else {
+                continue;
+            };
+            if !manifest.is_fully_installed() || !seen_app_ids.insert(manifest.app_id) {
+                continue;
+            }
+            games.push(InstalledGame {
+                app_id: manifest.app_id,
+                name: manifest.name,
+                install_dir: manifest.install_dir,
+                size_on_disk: manifest.size_on_disk,
+                last_played: manifest.last_played,
+                library: library.clone(),
+            });
+        }
+    }
+
+    games.sort_by_key(|game| game.name.to_lowercase());
+    games
+}
+
+/// Collects the string fields of the `"AppState"` object.
+///
+/// Nested objects (unknown to RustSteam) are skipped; the first key without
+/// a string value ends the collection.
+fn app_state_fields(tokens: &[Token]) -> Result<Vec<(String, String)>, ParseError> {
+    let key_index = tokens
+        .iter()
+        .position(
+            |token| matches!(token, Token::Str(key) if key.eq_ignore_ascii_case(APP_STATE_KEY)),
+        )
+        .ok_or(ParseError::MissingRootKey)?;
+
+    let mut pos = key_index + 1;
+    match tokens.get(pos) {
+        Some(Token::OpenBrace) => pos += 1,
+        Some(_) => {
+            return Err(ParseError::InvalidEntry(
+                "\"AppState\" must map to an object",
+            ));
+        }
+        None => return Err(ParseError::MissingRootKey),
+    }
+
+    let mut fields = Vec::new();
+    while let Some(token) = tokens.get(pos) {
+        match token {
+            Token::CloseBrace => break,
+            Token::OpenBrace => skip_object(tokens, &mut pos),
+            Token::Str(key) => {
+                let key = key.clone();
+                pos += 1;
+                match tokens.get(pos) {
+                    Some(Token::Str(value)) => {
+                        fields.push((key, value.clone()));
+                        pos += 1;
+                    }
+                    Some(Token::OpenBrace) => skip_object(tokens, &mut pos),
+                    _ => break,
+                }
+            }
+        }
+    }
+    Ok(fields)
+}
+
+/// Skips a balanced object; `tokens[*pos]` must be the opening brace.
+fn skip_object(tokens: &[Token], pos: &mut usize) {
+    let mut depth = 0;
+    while let Some(token) = tokens.get(*pos) {
+        match token {
+            Token::OpenBrace => depth += 1,
+            Token::CloseBrace if depth == 1 => {
+                *pos += 1;
+                return;
+            }
+            Token::CloseBrace => depth -= 1,
+            Token::Str(_) => {}
+        }
+        *pos += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_app_manifest, scan_installed_games, AppManifest};
+    use crate::steam::library::ParseError;
+    use std::fs;
+    use std::path::Path;
+
+    /// Builds the content of an `appmanifest_*.acf` file with the fields
+    /// RustSteam reads.
+    fn manifest_acf(app_id: u32, name: &str, state_flags: u32) -> String {
+        format!(
+            "\"AppState\"\n{{\n\t\"appid\"\t\t\"{app_id}\"\n\t\"name\"\t\t\"{name}\"\n\t\"installdir\"\t\t\"{name}\"\n\t\"StateFlags\"\t\"{state_flags}\"\n\t\"SizeOnDisk\"\t\"1024\"\n}}\n"
+        )
+    }
+
+    fn write_manifest(steam_apps: &Path, file_name: &str, content: &str) {
+        fs::write(steam_apps.join(file_name), content).unwrap();
+    }
+
+    #[test]
+    fn parses_typical_manifest() {
+        let acf = r#""AppState"
+{
+	"appid"		"440"
+	"Universe"		"1"
+	"name"		"Team Fortress 2"
+	"installdir"	"Team Fortress 2"
+	"StateFlags"	"6"
+	"SizeOnDisk"	"48573243456"
+	"LastPlayed"	"1765900000"
+	"BytesToDownload"	"0"
+}"#;
+        let manifest = parse_app_manifest(acf).unwrap();
+        assert_eq!(
+            manifest,
+            AppManifest {
+                app_id: 440,
+                name: "Team Fortress 2".to_string(),
+                install_dir: "Team Fortress 2".to_string(),
+                size_on_disk: 48573243456,
+                last_played: Some(1765900000),
+                state_flags: 6,
+            }
+        );
+        assert!(manifest.is_fully_installed());
+    }
+
+    #[test]
+    fn rejects_manifest_without_name() {
+        let acf = r#""AppState"
+{
+	"appid"		"440"
+	"installdir"	"Team Fortress 2"
+	"StateFlags"	"4"
+}"#;
+        assert_eq!(
+            parse_app_manifest(acf),
+            Err(ParseError::InvalidEntry("name"))
+        );
+    }
+
+    #[test]
+    fn scans_temporary_library() {
+        let root = std::env::temp_dir().join("ruststeam-manifest-scan");
+        let _ = fs::remove_dir_all(&root);
+        let steam_apps = root.join("steamapps");
+        fs::create_dir_all(&steam_apps).unwrap();
+
+        // Two fully installed games, written out of alphabetical order.
+        write_manifest(
+            &steam_apps,
+            "appmanifest_440.acf",
+            &manifest_acf(440, "Team Fortress 2", 4),
+        );
+        write_manifest(
+            &steam_apps,
+            "appmanifest_730.acf",
+            &manifest_acf(730, "Counter-Strike 2", 4),
+        );
+        // Not fully installed: StateFlags without bit 4.
+        write_manifest(
+            &steam_apps,
+            "appmanifest_570.acf",
+            &manifest_acf(570, "Dota 2", 258),
+        );
+        // A broken file: truncated in the middle of the object.
+        fs::write(
+            steam_apps.join("appmanifest_99999.acf"),
+            "\"AppState\"\n{\n\t\"appid\"\t\t\"99999\"\n",
+        )
+        .unwrap();
+
+        let games = scan_installed_games(std::slice::from_ref(&root));
+
+        let found: Vec<(u32, &str, u64, &Path)> = games
+            .iter()
+            .map(|game| {
+                (
+                    game.app_id,
+                    game.name.as_str(),
+                    game.size_on_disk,
+                    game.library.as_path(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                (730, "Counter-Strike 2", 1024, root.as_path()),
+                (440, "Team Fortress 2", 1024, root.as_path()),
+            ]
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}
