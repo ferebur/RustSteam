@@ -1,11 +1,20 @@
 // RustSteam — minimal dark window with sidebar navigation.
 
-import { LineEdit } from "std-widgets.slint";
+import { LineEdit, ListView } from "std-widgets.slint";
 
 export enum Section {
     library,
     downloads,
     settings,
+}
+
+// One entry of the game list, prepared by the app logic.
+export struct GameEntry {
+    name: string,
+    // Steam app ids fit comfortably into a 32-bit signed integer.
+    app_id: int,
+    size_text: string,
+    library: string,
 }
 
 // Sidebar navigation item.
@@ -37,6 +46,48 @@ component NavItem inherits Rectangle {
     }
 }
 
+// One row of the game list: the game name plus a dimmed detail line.
+component GameRow inherits Rectangle {
+    in property <GameEntry> game;
+
+    property <bool> hovered: touch_area.has-hover;
+
+    height: 60px;
+    background: root.hovered ? #232326 : transparent;
+
+    HorizontalLayout {
+        padding-left: 20px;
+        padding-right: 20px;
+        spacing: 12px;
+
+        VerticalLayout {
+            spacing: 2px;
+            alignment: start;
+
+            Text {
+                text: root.game.name;
+                color: #ffffff;
+                font-size: 14px;
+            }
+            Text {
+                text: "{root.game.app_id} · {root.game.size_text} · {root.game.library}";
+                color: #8a8a90;
+                font-size: 12px;
+            }
+        }
+    }
+
+    // Thin separator at the bottom of the row.
+    Rectangle {
+        y: root.height - 1px;
+        width: 100%;
+        height: 1px;
+        background: #2c2c30;
+    }
+
+    touch_area := TouchArea {}
+}
+
 export component AppWindow inherits Window {
     title: "RustSteam";
     preferred-width: 960px;
@@ -46,7 +97,16 @@ export component AppWindow inherits Window {
     in-out property <Section> active_section: Section.library;
     in-out property <string> search_text;
 
+    // Game list of the Library section, refreshed by the app logic.
+    in-out property <[GameEntry]> game_entries: [];
+    // Message shown instead of the list while it is empty (scanning, no
+    // games installed, or a discovery error).
+    in-out property <string> library_hint: "Сканирование библиотек…";
+
     callback nav_clicked(Section);
+    // Fired on every edit of the search field; the app logic re-filters the
+    // game list in response.
+    callback search_changed(string);
 
     HorizontalLayout {
         spacing: 0;
@@ -133,6 +193,9 @@ export component AppWindow inherits Window {
                             LineEdit {
                                 placeholder-text: "Поиск...";
                                 text <=> root.search_text;
+                                edited(txt) => {
+                                    root.search_changed(txt);
+                                }
                             }
                         }
                     }
@@ -143,10 +206,31 @@ export component AppWindow inherits Window {
                     background: #2c2c30;
                 }
 
-                // Section content placeholder
-                Text {
-                    text: root.active_section == Section.library ? "Список игр появится на следующем этапе."
-                        : root.active_section == Section.downloads ? "Загрузки появятся на следующем этапе."
+                // --- Library section: game list or an empty-state hint ---
+                if root.active_section == Section.library : VerticalLayout {
+                    spacing: 0;
+
+                    if root.game_entries.length > 0 : ListView {
+                        vertical-stretch: 1;
+
+                        for entry in root.game_entries : GameRow {
+                            game: entry;
+                        }
+                    }
+
+                    if root.game_entries.length == 0 : Text {
+                        text: root.library_hint;
+                        color: #8a8a90;
+                        font-size: 13px;
+                        vertical-stretch: 1;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // --- Other sections: placeholders ---
+                if root.active_section != Section.library : Text {
+                    text: root.active_section == Section.downloads ? "Загрузки появятся на следующем этапе."
                         : "Настройки появятся на следующем этапе.";
                     color: #8a8a90;
                     font-size: 13px;
