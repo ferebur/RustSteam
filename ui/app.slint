@@ -1,4 +1,13 @@
-// RustSteam — minimal dark window with sidebar navigation.
+// RustSteam — dark window with orange accents, inspired by the Steam launcher.
+//
+// Palette (black + orange instead of Steam's black + blue):
+//   window/content background  #131316
+//   sidebar background         #0d0d10
+//   hover surface              #1d1d23
+//   neutral surface            #1e1e24 / #26262c (hover)
+//   separators                 #24242a
+//   text primary/secondary/dim #f2f2f4 / #9b9ba3 / #6c6c74
+//   accent                     #ff7b1c (hover #ff9346, tint #ff7b1c22)
 
 import { LineEdit, ListView } from "std-widgets.slint";
 
@@ -17,7 +26,7 @@ export struct GameEntry {
     library: string,
 }
 
-// Sidebar navigation item.
+// Sidebar navigation item: a rounded pill that lights up orange when active.
 component NavItem inherits Rectangle {
     in property <string> label;
     in property <bool> active: false;
@@ -25,7 +34,20 @@ component NavItem inherits Rectangle {
 
     property <bool> hovered: touch_area.has-hover;
 
-    background: root.active ? #2b2b2f : root.hovered ? #232326 : transparent;
+    height: 40px;
+    border-radius: 8px;
+    background: root.active ? #ff7b1c22 : root.hovered ? #1d1d23 : transparent;
+
+    // Orange indicator bar on the left edge of the active item.
+    Rectangle {
+        width: 3px;
+        height: 16px;
+        x: 0;
+        y: (parent.height - 16px) / 2;
+        border-radius: 2px;
+        background: #ff7b1c;
+        visible: root.active;
+    }
 
     HorizontalLayout {
         padding-left: 16px;
@@ -33,13 +55,14 @@ component NavItem inherits Rectangle {
 
         Text {
             text: root.label;
-            color: root.active ? #ffffff : #b4b4b8;
+            color: root.active ? #ffa04d : #b4b4b8;
             font-size: 13px;
             vertical-alignment: center;
         }
     }
 
     touch_area := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
         clicked => {
             root.clicked();
         }
@@ -55,7 +78,7 @@ component GameRow inherits Rectangle {
     property <bool> hovered: touch_area.has-hover;
 
     height: 60px;
-    background: root.hovered ? #232326 : transparent;
+    background: root.hovered ? #1d1d23 : transparent;
 
     HorizontalLayout {
         padding-left: 20px;
@@ -68,12 +91,12 @@ component GameRow inherits Rectangle {
 
             Text {
                 text: root.game.name;
-                color: #ffffff;
+                color: #f2f2f4;
                 font-size: 14px;
             }
             Text {
                 text: "{root.game.app_id} · {root.game.size_text} · {root.game.library}";
-                color: #8a8a90;
+                color: #8f8f97;
                 font-size: 12px;
             }
         }
@@ -84,7 +107,7 @@ component GameRow inherits Rectangle {
         y: root.height - 1px;
         width: 100%;
         height: 1px;
-        background: #2c2c30;
+        background: #202026;
     }
 
     touch_area := TouchArea {
@@ -114,12 +137,12 @@ component DownloadRow inherits Rectangle {
 
             Text {
                 text: root.game.name;
-                color: #ffffff;
+                color: #f2f2f4;
                 font-size: 14px;
             }
             Text {
                 text: "{root.game.app_id} · загружено {root.game.size_text}";
-                color: #8a8a90;
+                color: #8f8f97;
                 font-size: 12px;
             }
         }
@@ -130,26 +153,30 @@ component DownloadRow inherits Rectangle {
         y: root.height - 1px;
         width: 100%;
         height: 1px;
-        background: #2c2c30;
+        background: #202026;
     }
 }
 
-// Small text button for section toolbars.
+// Small button for section toolbars. `primary` renders the orange accent
+// variant; the default is a neutral dark button.
 component SmallButton inherits Rectangle {
     in property <string> label;
+    in property <bool> primary: false;
     callback clicked;
 
     property <bool> hovered: touch_area.has-hover;
 
     height: 28px;
     width: 96px;
-    border-radius: 4px;
-    background: root.hovered ? #2b2b2f : #232326;
+    border-radius: 6px;
+    background: root.primary
+        ? (root.hovered ? #ff9346 : #ff7b1c)
+        : (root.hovered ? #26262c : #1e1e24);
 
     HorizontalLayout {
         Text {
             text: root.label;
-            color: #e8e8ea;
+            color: root.primary ? #1a1208 : #e8e8ea;
             font-size: 12px;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -168,7 +195,7 @@ export component AppWindow inherits Window {
     title: "RustSteam";
     preferred-width: 960px;
     preferred-height: 600px;
-    background: #1e1e21;
+    background: #131316;
 
     in-out property <Section> active_section: Section.library;
     in-out property <string> search_text;
@@ -216,53 +243,72 @@ export component AppWindow inherits Window {
         // --- Sidebar ---
         Rectangle {
             width: 200px;
-            background: #17171a;
+            background: #0d0d10;
 
             VerticalLayout {
                 spacing: 0;
 
-                Text {
-                    text: "RustSteam";
-                    color: #ffffff;
-                    font-size: 16px;
-                    font-weight: 700;
+                // Two-tone wordmark: "Rust" in white, "Steam" in orange.
+                HorizontalLayout {
                     height: 48px;
-                    vertical-alignment: center;
-                    horizontal-alignment: center;
+                    alignment: center;
+                    spacing: 0;
+
+                    Text {
+                        text: "Rust";
+                        color: #f2f2f4;
+                        font-size: 16px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "Steam";
+                        color: #ff7b1c;
+                        font-size: 16px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
                 }
 
                 Rectangle {
                     height: 1px;
-                    background: #2c2c30;
+                    background: #24242a;
                 }
 
-                NavItem {
-                    height: 40px;
-                    label: "Библиотека";
-                    active: root.active_section == Section.library;
-                    clicked => { root.nav_clicked(Section.library); }
-                }
-                NavItem {
-                    height: 40px;
-                    label: "Загрузки";
-                    active: root.active_section == Section.downloads;
-                    clicked => { root.nav_clicked(Section.downloads); }
-                }
-                NavItem {
-                    height: 40px;
-                    label: "Настройки";
-                    active: root.active_section == Section.settings;
-                    clicked => { root.nav_clicked(Section.settings); }
-                }
+                // Navigation pills with side margins.
+                VerticalLayout {
+                    vertical-stretch: 1;
+                    padding: 8px;
+                    spacing: 2px;
 
-                Rectangle { vertical-stretch: 1; }
+                    NavItem {
+                        height: 40px;
+                        label: "Библиотека";
+                        active: root.active_section == Section.library;
+                        clicked => { root.nav_clicked(Section.library); }
+                    }
+                    NavItem {
+                        height: 40px;
+                        label: "Загрузки";
+                        active: root.active_section == Section.downloads;
+                        clicked => { root.nav_clicked(Section.downloads); }
+                    }
+                    NavItem {
+                        height: 40px;
+                        label: "Настройки";
+                        active: root.active_section == Section.settings;
+                        clicked => { root.nav_clicked(Section.settings); }
+                    }
+
+                    Rectangle { vertical-stretch: 1; }
+                }
             }
         }
 
         // --- Main content ---
         Rectangle {
             horizontal-stretch: 1;
-            background: #1e1e21;
+            background: #131316;
 
             VerticalLayout {
                 spacing: 0;
@@ -270,7 +316,7 @@ export component AppWindow inherits Window {
                 // Header with search
                 Rectangle {
                     height: 56px;
-                    background: #1e1e21;
+                    background: #131316;
 
                     HorizontalLayout {
                         padding-left: 20px;
@@ -283,7 +329,7 @@ export component AppWindow inherits Window {
                                 : "Настройки";
                             font-size: 18px;
                             font-weight: 600;
-                            color: #ffffff;
+                            color: #f2f2f4;
                             vertical-alignment: center;
                             horizontal-stretch: 1;
                         }
@@ -306,7 +352,7 @@ export component AppWindow inherits Window {
 
                 Rectangle {
                     height: 1px;
-                    background: #2c2c30;
+                    background: #24242a;
                 }
 
                 // --- Library section: game list or an empty-state hint ---
@@ -326,7 +372,7 @@ export component AppWindow inherits Window {
 
                     if root.game_entries.length == 0 : Text {
                         text: root.library_hint;
-                        color: #8a8a90;
+                        color: #9b9ba3;
                         font-size: 13px;
                         vertical-stretch: 1;
                         horizontal-alignment: center;
@@ -335,7 +381,7 @@ export component AppWindow inherits Window {
 
                     if root.status_hint != "" : Text {
                         text: root.status_hint;
-                        color: #c47a5a;
+                        color: #ff9346;
                         font-size: 12px;
                         height: 28px;
                         horizontal-alignment: center;
@@ -358,6 +404,7 @@ export component AppWindow inherits Window {
                             // Vertically centered: (44px - 28px) / 2.
                             y: 8px;
                             label: "Обновить";
+                            primary: true;
                             clicked => {
                                 root.downloads_refresh_requested();
                             }
@@ -374,7 +421,7 @@ export component AppWindow inherits Window {
 
                     if root.download_entries.length == 0 : Text {
                         text: root.downloads_hint;
-                        color: #8a8a90;
+                        color: #9b9ba3;
                         font-size: 13px;
                         vertical-stretch: 1;
                         horizontal-alignment: center;
@@ -389,7 +436,7 @@ export component AppWindow inherits Window {
 
                     Text {
                         text: "Каталог Steam";
-                        color: #ffffff;
+                        color: #f2f2f4;
                         font-size: 14px;
                         font-weight: 600;
                     }
@@ -397,7 +444,7 @@ export component AppWindow inherits Window {
                     // The Steam root in use: auto-detected or overridden.
                     Text {
                         text: root.steam_root_text;
-                        color: #8a8a90;
+                        color: #9b9ba3;
                         font-size: 12px;
                         wrap: word-wrap;
                     }
@@ -413,6 +460,7 @@ export component AppWindow inherits Window {
 
                         SmallButton {
                             label: "Применить";
+                            primary: true;
                             clicked => {
                                 root.steam_apply_requested(root.steam_path_text);
                             }
@@ -427,14 +475,14 @@ export component AppWindow inherits Window {
 
                     Text {
                         text: "Укажите путь к каталогу Steam и нажмите «Применить», либо «Сбросить», чтобы искать Steam автоматически (реестр, каталог по умолчанию).";
-                        color: #6f6f75;
+                        color: #6c6c74;
                         font-size: 12px;
                         wrap: word-wrap;
                     }
 
                     if root.settings_hint != "" : Text {
                         text: root.settings_hint;
-                        color: #c47a5a;
+                        color: #ff9346;
                         font-size: 12px;
                         wrap: word-wrap;
                     }
