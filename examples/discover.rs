@@ -3,7 +3,7 @@
 //!
 //! Run with: `cargo run --example discover`.
 
-use ruststeam::steam::discovery::{discover_library_folders, find_steam_root};
+use ruststeam::steam::discovery::{discover_library_folders_with, find_steam_root};
 use ruststeam::steam::manifest::scan_installed_games;
 
 /// Bytes in one megabyte, for the `<size_on_disk in MB>` column.
@@ -17,7 +17,8 @@ fn main() {
     }
 
     println!("Libraries:");
-    match discover_library_folders() {
+    // No override: detect the Steam root automatically.
+    match discover_library_folders_with(None) {
         Ok(folders) => {
             for folder in &folders {
                 println!("{}", folder.display());

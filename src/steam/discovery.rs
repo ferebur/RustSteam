@@ -1,9 +1,10 @@
 //! Discovery of the Steam installation and its library folders.
 //!
 //! The Steam root is located through the registry with a fallback to the
-//! default install directory (Windows only). The library list itself comes
-//! from `steamapps\libraryfolders.vdf`, parsed by
-//! [`crate::steam::library::parse_library_folders`].
+//! default install directory (Windows only), or taken from the optional
+//! user-specified override of the Settings section ([`resolve_steam_root`]).
+//! The library list itself comes from `steamapps\libraryfolders.vdf`, parsed
+//! by [`crate::steam::library::parse_library_folders`].
 //!
 //! The filesystem part ([`discover_libraries`]) takes the Steam root as a
 //! parameter and never touches the registry, so it can be tested against
@@ -27,6 +28,9 @@ const DEFAULT_STEAM_DIR: &str = r"C:\Program Files (x86)\Steam";
 pub enum DiscoveryError {
     /// No Steam installation was found on this machine.
     SteamNotFound,
+    /// The user-specified Steam path override does not point to an existing
+    /// directory.
+    OverrideInvalid { path: PathBuf },
     /// `steamapps\libraryfolders.vdf` does not exist under the Steam root.
     LibraryFoldersNotFound { path: PathBuf },
     /// `libraryfolders.vdf` exists but could not be read.
@@ -42,6 +46,9 @@ impl fmt::Display for DiscoveryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             DiscoveryError::SteamNotFound => write!(f, "Steam installation not found"),
+            DiscoveryError::OverrideInvalid { path } => {
+                write!(f, "invalid Steam path override: {}", path.display())
+            }
             DiscoveryError::LibraryFoldersNotFound { path } => {
                 write!(f, "{} not found", path.display())
             }
@@ -60,7 +67,8 @@ impl std::error::Error for DiscoveryError {
         match self {
             DiscoveryError::ReadLibraryFolders { source, .. } => Some(source),
             DiscoveryError::ParseLibraryFolders(err) => Some(err),
-            DiscoveryError::SteamNotFound | DiscoveryError::LibraryFoldersNotFound { .. } => None,
+            DiscoveryError::SteamNotFound | DiscoveryError::OverrideInvalid { .. } => None,
+            DiscoveryError::LibraryFoldersNotFound { .. } => None,
         }
     }
 }
@@ -156,15 +164,36 @@ fn registry_dir(key: &winreg::RegKey, subkey: &str, value: &str) -> Option<PathB
     path.is_dir().then_some(path)
 }
 
-/// Discovers all existing Steam library folders on this machine.
+/// Resolves the Steam root directory, honouring the optional override.
 ///
-/// Locates the Steam installation with [`find_steam_root`] and delegates to
-/// [`discover_libraries`]. Returns [`DiscoveryError::SteamNotFound`] when no
-/// Steam installation exists, so callers can tell "Steam is missing" apart
-/// from "Steam has no libraries".
+/// With `Some(override_root)` the override is used as-is when it points to an
+/// existing directory and the registry is not consulted; otherwise
+/// [`DiscoveryError::OverrideInvalid`] is returned. With `None` the automatic
+/// detection ([`find_steam_root`]) runs and [`DiscoveryError::SteamNotFound`]
+/// is returned when no installation exists.
 #[cfg(windows)]
-pub fn discover_library_folders() -> Result<Vec<PathBuf>, DiscoveryError> {
-    let steam_root = find_steam_root()?.ok_or(DiscoveryError::SteamNotFound)?;
+pub fn resolve_steam_root(override_root: Option<&Path>) -> Result<PathBuf, DiscoveryError> {
+    match override_root {
+        Some(root) if root.is_dir() => Ok(root.to_path_buf()),
+        Some(root) => Err(DiscoveryError::OverrideInvalid {
+            path: root.to_path_buf(),
+        }),
+        None => find_steam_root()?.ok_or(DiscoveryError::SteamNotFound),
+    }
+}
+
+/// Discovers all existing Steam library folders on this machine, honouring
+/// the optional user-specified Steam path override (see
+/// [`resolve_steam_root`]).
+///
+/// Returns [`DiscoveryError::SteamNotFound`] when no installation exists and
+/// [`DiscoveryError::OverrideInvalid`] when the override points nowhere, so
+/// callers can tell the failure reasons apart.
+#[cfg(windows)]
+pub fn discover_library_folders_with(
+    override_root: Option<&Path>,
+) -> Result<Vec<PathBuf>, DiscoveryError> {
+    let steam_root = resolve_steam_root(override_root)?;
     discover_libraries(&steam_root)
 }
 
@@ -250,5 +279,30 @@ mod tests {
         assert!(err.to_string().contains("libraryfolders.vdf"));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn override_is_used_when_it_is_a_directory() {
+        let root = temp_steam_root("override-valid");
+
+        let resolved = super::resolve_steam_root(Some(&root)).unwrap();
+
+        // The override wins as-is; the registry is not consulted.
+        assert_eq!(resolved, root);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn invalid_override_is_reported() {
+        let missing = std::env::temp_dir().join("ruststeam-discovery-override-missing");
+        let _ = fs::remove_dir_all(&missing);
+
+        let err = super::resolve_steam_root(Some(&missing)).unwrap_err();
+
+        assert!(matches!(err, DiscoveryError::OverrideInvalid { .. }));
+        assert!(err.to_string().contains("override"));
     }
 }

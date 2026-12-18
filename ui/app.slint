@@ -185,6 +185,15 @@ export component AppWindow inherits Window {
     // Message shown instead of the list while there are no downloads yet
     // (scanning, nothing downloading, or a discovery error).
     in-out property <string> downloads_hint: "Сканирование загрузок…";
+    // Settings section: the Steam root currently in use (auto-detected or
+    // from the override), refreshed by the app logic.
+    in-out property <string> steam_root_text: "Определение пути Steam…";
+    // Settings section: editable field with the Steam path override; empty
+    // means "detect automatically".
+    in-out property <string> steam_path_text;
+    // Settings section: transient message (validation or save results);
+    // empty hides it.
+    in-out property <string> settings_hint: "";
 
     callback nav_clicked(Section);
     // Fired on every edit of the search field; the app logic re-filters the
@@ -194,6 +203,12 @@ export component AppWindow inherits Window {
     callback game_clicked(int);
     // Fired by the downloads toolbar button; the app logic rescans.
     callback downloads_refresh_requested;
+    // Fired by the Settings "Применить" button with the override path text;
+    // the app logic validates, persists and rescans.
+    callback steam_apply_requested(string);
+    // Fired by the Settings "Сбросить" button; the app logic clears the
+    // override and returns to automatic detection.
+    callback steam_reset_requested;
 
     HorizontalLayout {
         spacing: 0;
@@ -367,14 +382,64 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // --- Settings section: placeholder ---
-                if root.active_section == Section.settings : Text {
-                    text: "Настройки появятся на следующем этапе.";
-                    color: #8a8a90;
-                    font-size: 13px;
-                    vertical-stretch: 1;
-                    horizontal-alignment: center;
-                    vertical-alignment: center;
+                // --- Settings section: Steam path override ---
+                if root.active_section == Section.settings : VerticalLayout {
+                    spacing: 12px;
+                    padding: 20px;
+
+                    Text {
+                        text: "Каталог Steam";
+                        color: #ffffff;
+                        font-size: 14px;
+                        font-weight: 600;
+                    }
+
+                    // The Steam root in use: auto-detected or overridden.
+                    Text {
+                        text: root.steam_root_text;
+                        color: #8a8a90;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+
+                        LineEdit {
+                            placeholder-text: "C:\\Program Files (x86)\\Steam";
+                            text <=> root.steam_path_text;
+                            horizontal-stretch: 1;
+                        }
+
+                        SmallButton {
+                            label: "Применить";
+                            clicked => {
+                                root.steam_apply_requested(root.steam_path_text);
+                            }
+                        }
+                        SmallButton {
+                            label: "Сбросить";
+                            clicked => {
+                                root.steam_reset_requested();
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: "Укажите путь к каталогу Steam и нажмите «Применить», либо «Сбросить», чтобы искать Steam автоматически (реестр, каталог по умолчанию).";
+                        color: #6f6f75;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+
+                    if root.settings_hint != "" : Text {
+                        text: root.settings_hint;
+                        color: #c47a5a;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+
+                    Rectangle { vertical-stretch: 1; }
                 }
             }
         }

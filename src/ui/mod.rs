@@ -2,13 +2,18 @@
 //!
 //! The game and downloads lists are scanned in background threads so the UI
 //! thread stays responsive; the results are delivered back through
-//! [`slint::invoke_from_event_loop`]. Search filtering and display formatting
-//! are thin presentation logic here; all Steam-specific logic lives in the
-//! `ruststeam` library crate.
+//! [`slint::invoke_from_event_loop`]. The Settings section stores an optional
+//! Steam path override in a settings file, and every scan honours it. Search
+//! filtering and display formatting are thin presentation logic here; all
+//! Steam-specific logic lives in the `ruststeam` library crate.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use ruststeam::steam::discovery::{discover_library_folders, DiscoveryError};
+use ruststeam::settings::Settings;
+use ruststeam::steam::discovery::{
+    discover_libraries, discover_library_folders_with, resolve_steam_root, DiscoveryError,
+};
 use ruststeam::steam::downloads::{scan_active_downloads, ActiveDownload};
 use ruststeam::steam::launch::launch;
 use ruststeam::steam::manifest::{scan_installed_games, InstalledGame};
@@ -21,6 +26,9 @@ const BYTES_PER_MB: u64 = 1_048_576;
 /// Builds the application, wires UI logic and runs the event loop.
 pub fn run() -> Result<(), slint::PlatformError> {
     let app = AppWindow::new()?;
+    // Weak handle shared by every callback and background thread, so none of
+    // them keeps the window alive on its own.
+    let app_weak = app.as_weak();
 
     // Sidebar section switching.
     {
@@ -50,6 +58,31 @@ pub fn run() -> Result<(), slint::PlatformError> {
         });
     }
 
+    // Settings file: loaded once at startup, persisted on every change. A
+    // load failure is not fatal — the app falls back to automatic detection
+    // and says so in the hint.
+    let settings_path = settings_file_path();
+    let (settings, load_error) = match Settings::load(&settings_path) {
+        Ok(settings) => (settings, None),
+        Err(err) => (Settings::default(), Some(err)),
+    };
+    if let Some(err) = load_error {
+        app.set_settings_hint(
+            format!("Не удалось прочитать настройки: {err}. Действует автопоиск Steam.").into(),
+        );
+    }
+    // Current Steam path override, shared between the callbacks and the scan
+    // threads (each thread gets a snapshot).
+    app.set_steam_path_text(
+        settings
+            .steam_path
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default()
+            .into(),
+    );
+    let steam_override: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(settings.steam_path));
+
     // The full, unfiltered game list, shared between the search callback and
     // the scan-result handler. A Mutex (instead of a RefCell) because the
     // scan thread hands its result over through the event loop.
@@ -70,48 +103,82 @@ pub fn run() -> Result<(), slint::PlatformError> {
     {
         let app_weak = app.as_weak();
         let all_games = Arc::clone(&all_games);
+        let steam_override = Arc::clone(&steam_override);
         app.on_downloads_refresh_requested(move || {
-            refresh_downloads(&app_weak, &all_games);
+            if let Some(app) = app_weak.upgrade() {
+                refresh_downloads(&app, &all_games, &steam_override);
+            }
         });
     }
 
-    // Library scan in a background thread; the result is applied on the UI
-    // thread through the event loop.
+    // Settings: applying an override validates it, persists it and rescans
+    // the libraries (and then the downloads) so the new Steam root takes
+    // effect immediately.
     {
         let app_weak = app.as_weak();
         let all_games = Arc::clone(&all_games);
-        std::thread::spawn(move || {
-            let scanned =
-                discover_library_folders().map(|libraries| scan_installed_games(&libraries));
-            // Deliver the result to the UI thread. An error here means the
-            // event loop is already gone, i.e. the app is shutting down.
-            let _ = slint::invoke_from_event_loop(move || {
-                let Some(app) = app_weak.upgrade() else {
-                    return;
-                };
-                match scanned {
-                    Ok(games) => {
-                        *lock_games(&all_games) = games.iter().map(to_game_entry).collect();
-                        app.set_library_hint(if games.is_empty() {
-                            "В библиотеках нет установленных игр.".into()
-                        } else {
-                            "".into()
-                        });
-                        show_filtered_games(&app, &all_games, &app.get_search_text());
-                    }
-                    Err(DiscoveryError::SteamNotFound) => {
-                        app.set_library_hint("Steam не найден на этом компьютере.".into());
-                    }
-                    Err(err) => {
-                        app.set_library_hint(format!("Не удалось найти игры: {err}").into());
-                    }
-                }
-                // Start the first downloads scan; the installed games are
-                // already known, so download rows can show real names.
-                refresh_downloads(&app_weak, &all_games);
-            });
+        let steam_override = Arc::clone(&steam_override);
+        let settings_path = settings_path.clone();
+        app.on_steam_apply_requested(move |path_text| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            let text = path_text.trim().to_string();
+            if text.is_empty() {
+                app.set_settings_hint("Введите путь к Steam или нажмите «Сбросить».".into());
+                return;
+            }
+            let path = PathBuf::from(&text);
+            if !Settings::looks_like_steam_root(&path) {
+                app.set_settings_hint(
+                    format!("Каталог {text} не похож на Steam: нет подпапки steamapps.").into(),
+                );
+                return;
+            }
+            if let Err(err) = (Settings {
+                steam_path: Some(path.clone()),
+            })
+            .save(&settings_path)
+            {
+                app.set_settings_hint(format!("Не удалось сохранить настройки: {err}.").into());
+                return;
+            }
+            *lock_override(&steam_override) = Some(path);
+            app.set_settings_hint("Настройки сохранены. Пересканирование библиотек…".into());
+            refresh_library(&app_weak, &all_games, &steam_override);
         });
     }
+
+    // Settings: resetting clears the override and returns to automatic
+    // detection.
+    {
+        let app_weak = app.as_weak();
+        let all_games = Arc::clone(&all_games);
+        let steam_override = Arc::clone(&steam_override);
+        let settings_path = settings_path.clone();
+        app.on_steam_reset_requested(move || {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            match Settings::default().save(&settings_path) {
+                Ok(()) => {
+                    *lock_override(&steam_override) = None;
+                    app.set_steam_path_text("".into());
+                    app.set_settings_hint(
+                        "Переопределение сброшено. Ищем Steam автоматически…".into(),
+                    );
+                    refresh_library(&app_weak, &all_games, &steam_override);
+                }
+                Err(err) => {
+                    app.set_settings_hint(format!("Не удалось сохранить настройки: {err}.").into());
+                }
+            }
+        });
+    }
+
+    // Initial scan of the libraries; its result also starts the first
+    // downloads scan.
+    refresh_library(&app_weak, &all_games, &steam_override);
 
     app.run()
 }
@@ -121,6 +188,26 @@ pub fn run() -> Result<(), slint::PlatformError> {
 /// leave it inconsistent.
 fn lock_games(all_games: &Mutex<Vec<GameEntry>>) -> std::sync::MutexGuard<'_, Vec<GameEntry>> {
     all_games.lock().unwrap_or_else(|err| err.into_inner())
+}
+
+/// Locks the shared Steam path override, recovering from poisoning like
+/// [`lock_games`].
+fn lock_override(
+    steam_override: &Mutex<Option<PathBuf>>,
+) -> std::sync::MutexGuard<'_, Option<PathBuf>> {
+    steam_override.lock().unwrap_or_else(|err| err.into_inner())
+}
+
+/// Path of the settings file: `%APPDATA%\RustSteam\settings.ini`, with a
+/// fallback to the temp directory when `APPDATA` is not set so the app keeps
+/// working (without persistence) in exotic environments.
+fn settings_file_path() -> PathBuf {
+    match std::env::var_os("APPDATA").filter(|value| !value.is_empty()) {
+        Some(appdata) => PathBuf::from(appdata)
+            .join("RustSteam")
+            .join("settings.ini"),
+        None => std::env::temp_dir().join("RustSteam").join("settings.ini"),
+    }
 }
 
 /// Filters the full list by `query` and pushes the result into the UI model.
@@ -153,15 +240,73 @@ fn to_game_entry(game: &InstalledGame) -> GameEntry {
     }
 }
 
+/// Scans all libraries for the installed games in a background thread,
+/// honouring the Steam path override, and pushes the result into the UI
+/// model. The resolved Steam root is shown in the Settings section; after a
+/// successful scan the downloads are refreshed too, since the game names
+/// come from this list.
+fn refresh_library(
+    app: &slint::Weak<AppWindow>,
+    all_games: &Arc<Mutex<Vec<GameEntry>>>,
+    steam_override: &Arc<Mutex<Option<PathBuf>>>,
+) {
+    let app = app.clone();
+    let all_games = Arc::clone(all_games);
+    let steam_override = Arc::clone(steam_override);
+    // Snapshot the override; the scan thread never touches the shared state.
+    let override_root = lock_override(&steam_override).clone();
+    std::thread::spawn(move || {
+        let scanned = resolve_steam_root(override_root.as_deref())
+            .and_then(|root| discover_libraries(&root).map(|libraries| (root, libraries)))
+            .map(|(root, libraries)| (root, scan_installed_games(&libraries)));
+        // Deliver the result to the UI thread. An error here means the
+        // event loop is already gone, i.e. the app is shutting down.
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(app) = app.upgrade() else {
+                return;
+            };
+            match scanned {
+                Ok((root, games)) => {
+                    app.set_steam_root_text(root.display().to_string().into());
+                    *lock_games(&all_games) = games.iter().map(to_game_entry).collect();
+                    app.set_library_hint(if games.is_empty() {
+                        "В библиотеках нет установленных игр.".into()
+                    } else {
+                        "".into()
+                    });
+                    show_filtered_games(&app, &all_games, &app.get_search_text());
+                }
+                Err(DiscoveryError::SteamNotFound) => {
+                    app.set_library_hint("Steam не найден на этом компьютере.".into());
+                }
+                Err(err) => {
+                    app.set_library_hint(format!("Не удалось найти игры: {err}").into());
+                }
+            }
+            // Start the downloads scan; the installed games are already
+            // known, so download rows can show real names.
+            refresh_downloads(&app, &all_games, &steam_override);
+        });
+    });
+}
+
 /// Scans all libraries for active downloads in a background thread and
 /// pushes the result into the UI model. Each download's name is resolved
 /// against the installed-games list; a game that is not installed yet gets a
 /// placeholder name built from its app id.
-fn refresh_downloads(app: &slint::Weak<AppWindow>, all_games: &Arc<Mutex<Vec<GameEntry>>>) {
-    let app = app.clone();
+fn refresh_downloads(
+    app: &AppWindow,
+    all_games: &Arc<Mutex<Vec<GameEntry>>>,
+    steam_override: &Arc<Mutex<Option<PathBuf>>>,
+) {
+    let app = app.as_weak();
     let all_games = Arc::clone(all_games);
+    let steam_override = Arc::clone(steam_override);
+    // Snapshot the override; the scan thread never touches the shared state.
+    let override_root = lock_override(&steam_override).clone();
     std::thread::spawn(move || {
-        let scanned = discover_library_folders().map(|libraries| scan_active_downloads(&libraries));
+        let scanned = discover_library_folders_with(override_root.as_deref())
+            .map(|libraries| scan_active_downloads(&libraries));
         // Deliver the result to the UI thread. An error here means the
         // event loop is already gone, i.e. the app is shutting down.
         let _ = slint::invoke_from_event_loop(move || {
