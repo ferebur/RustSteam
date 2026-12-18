@@ -21,6 +21,9 @@ windows = { version = "0.62", features = [
 
 [build-dependencies]
 slint-build = "1.19"
+# Embeds the application icon (assets/ruststeam.ico) into the exe.
+# Build-time only: nothing from this crate reaches the binary at runtime.
+winresource = "0.1"
 
 [profile.release]
 opt-level = "s"
