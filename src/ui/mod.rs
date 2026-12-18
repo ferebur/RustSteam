@@ -1,7 +1,7 @@
 //! UI layer: Slint-generated bindings and application wiring.
 //!
-//! The game list is scanned in a background thread so the UI thread stays
-//! responsive; the result is delivered back through
+//! The game and downloads lists are scanned in background threads so the UI
+//! thread stays responsive; the results are delivered back through
 //! [`slint::invoke_from_event_loop`]. Search filtering and display formatting
 //! are thin presentation logic here; all Steam-specific logic lives in the
 //! `ruststeam` library crate.
@@ -9,6 +9,7 @@
 use std::sync::{Arc, Mutex};
 
 use ruststeam::steam::discovery::{discover_library_folders, DiscoveryError};
+use ruststeam::steam::downloads::{scan_active_downloads, ActiveDownload};
 use ruststeam::steam::launch::launch;
 use ruststeam::steam::manifest::{scan_installed_games, InstalledGame};
 
@@ -65,6 +66,15 @@ pub fn run() -> Result<(), slint::PlatformError> {
         });
     }
 
+    // The downloads toolbar button rescans the active downloads.
+    {
+        let app_weak = app.as_weak();
+        let all_games = Arc::clone(&all_games);
+        app.on_downloads_refresh_requested(move || {
+            refresh_downloads(&app_weak, &all_games);
+        });
+    }
+
     // Library scan in a background thread; the result is applied on the UI
     // thread through the event loop.
     {
@@ -96,6 +106,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
                         app.set_library_hint(format!("Не удалось найти игры: {err}").into());
                     }
                 }
+                // Start the first downloads scan; the installed games are
+                // already known, so download rows can show real names.
+                refresh_downloads(&app_weak, &all_games);
             });
         });
     }
@@ -140,6 +153,69 @@ fn to_game_entry(game: &InstalledGame) -> GameEntry {
     }
 }
 
+/// Scans all libraries for active downloads in a background thread and
+/// pushes the result into the UI model. Each download's name is resolved
+/// against the installed-games list; a game that is not installed yet gets a
+/// placeholder name built from its app id.
+fn refresh_downloads(app: &slint::Weak<AppWindow>, all_games: &Arc<Mutex<Vec<GameEntry>>>) {
+    let app = app.clone();
+    let all_games = Arc::clone(all_games);
+    std::thread::spawn(move || {
+        let scanned = discover_library_folders().map(|libraries| scan_active_downloads(&libraries));
+        // Deliver the result to the UI thread. An error here means the
+        // event loop is already gone, i.e. the app is shutting down.
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(app) = app.upgrade() else {
+                return;
+            };
+            match scanned {
+                Ok(downloads) => {
+                    let entries: Vec<GameEntry> = downloads
+                        .iter()
+                        .map(|download| {
+                            let name = find_game_name(&all_games, download.app_id);
+                            to_download_entry(download, name)
+                        })
+                        .collect();
+                    app.set_download_entries(slint::ModelRc::new(slint::VecModel::from(entries)));
+                    app.set_downloads_hint(if downloads.is_empty() {
+                        "Активных загрузок нет.".into()
+                    } else {
+                        "".into()
+                    });
+                }
+                Err(DiscoveryError::SteamNotFound) => {
+                    app.set_downloads_hint("Steam не найден на этом компьютере.".into());
+                }
+                Err(err) => {
+                    app.set_downloads_hint(format!("Не удалось проверить загрузки: {err}").into());
+                }
+            }
+        });
+    });
+}
+
+/// Maps an active download to its display representation.
+fn to_download_entry(download: &ActiveDownload, name: String) -> GameEntry {
+    GameEntry {
+        name: name.into(),
+        app_id: download.app_id as i32,
+        size_text: format_size(download.downloaded_bytes).into(),
+        library: download.library.display().to_string().into(),
+    }
+}
+
+/// Display name of the game with `app_id`: the name from the installed-games
+/// list when the game is installed, otherwise a placeholder built from the
+/// app id (a downloading game need not be installed yet).
+fn find_game_name(all_games: &Mutex<Vec<GameEntry>>, app_id: u32) -> String {
+    lock_games(all_games)
+        .iter()
+        .find(|game| game.app_id == app_id as i32)
+        .map(|game| game.name.as_str().to_string())
+        .unwrap_or_else(|| format!("Игра {app_id}"))
+}
+
 /// Formats a byte count as a short human-readable string, e.g. `45.2 GB`.
 fn format_size(bytes: u64) -> String {
     const GB: u64 = 1_024 * BYTES_PER_MB;
@@ -156,7 +232,12 @@ fn format_size(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_size, matches_query, GameEntry, BYTES_PER_MB};
+    use super::{
+        find_game_name, format_size, matches_query, to_download_entry, GameEntry, BYTES_PER_MB,
+    };
+    use ruststeam::steam::downloads::ActiveDownload;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
 
     #[test]
     fn formats_sizes() {
@@ -180,5 +261,32 @@ mod tests {
         assert!(matches_query(&game, "team"));
         assert!(matches_query(&game, "440"));
         assert!(!matches_query(&game, "dota"));
+    }
+
+    #[test]
+    fn download_entry_shows_downloaded_bytes() {
+        let download = ActiveDownload {
+            app_id: 730,
+            library: PathBuf::from(r"C:\Steam"),
+            downloaded_bytes: 3 * BYTES_PER_MB / 2,
+        };
+        let entry = to_download_entry(&download, "Counter-Strike 2".to_string());
+        assert_eq!(entry.name.as_str(), "Counter-Strike 2");
+        assert_eq!(entry.app_id, 730);
+        assert_eq!(entry.size_text.as_str(), "1 MB");
+        assert_eq!(entry.library.as_str(), r"C:\Steam");
+    }
+
+    #[test]
+    fn game_name_prefers_installed_name() {
+        let games = Mutex::new(vec![GameEntry {
+            name: "Team Fortress 2".into(),
+            app_id: 440,
+            size_text: "45.2 GB".into(),
+            library: r"C:\Steam".into(),
+        }]);
+        assert_eq!(find_game_name(&games, 440), "Team Fortress 2");
+        // A game that is not installed yet falls back to its app id.
+        assert_eq!(find_game_name(&games, 730), "Игра 730");
     }
 }

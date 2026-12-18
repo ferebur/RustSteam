@@ -95,6 +95,75 @@ component GameRow inherits Rectangle {
     }
 }
 
+// One row of the downloads list: the game name plus a dimmed detail line.
+// Downloads are managed by Steam itself, so the rows are not interactive.
+component DownloadRow inherits Rectangle {
+    in property <GameEntry> game;
+
+    height: 60px;
+    background: transparent;
+
+    HorizontalLayout {
+        padding-left: 20px;
+        padding-right: 20px;
+        spacing: 12px;
+
+        VerticalLayout {
+            spacing: 2px;
+            alignment: start;
+
+            Text {
+                text: root.game.name;
+                color: #ffffff;
+                font-size: 14px;
+            }
+            Text {
+                text: "{root.game.app_id} · загружено {root.game.size_text}";
+                color: #8a8a90;
+                font-size: 12px;
+            }
+        }
+    }
+
+    // Thin separator at the bottom of the row.
+    Rectangle {
+        y: root.height - 1px;
+        width: 100%;
+        height: 1px;
+        background: #2c2c30;
+    }
+}
+
+// Small text button for section toolbars.
+component SmallButton inherits Rectangle {
+    in property <string> label;
+    callback clicked;
+
+    property <bool> hovered: touch_area.has-hover;
+
+    height: 28px;
+    width: 96px;
+    border-radius: 4px;
+    background: root.hovered ? #2b2b2f : #232326;
+
+    HorizontalLayout {
+        Text {
+            text: root.label;
+            color: #e8e8ea;
+            font-size: 12px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    touch_area := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     title: "RustSteam";
     preferred-width: 960px;
@@ -111,6 +180,11 @@ export component AppWindow inherits Window {
     in-out property <string> library_hint: "Сканирование библиотек…";
     // Transient message below the list (e.g. a launch error); empty hides it.
     in-out property <string> status_hint: "";
+    // Downloads list of the Downloads section, refreshed by the app logic.
+    in-out property <[GameEntry]> download_entries: [];
+    // Message shown instead of the list while there are no downloads yet
+    // (scanning, nothing downloading, or a discovery error).
+    in-out property <string> downloads_hint: "Сканирование загрузок…";
 
     callback nav_clicked(Section);
     // Fired on every edit of the search field; the app logic re-filters the
@@ -118,6 +192,8 @@ export component AppWindow inherits Window {
     callback search_changed(string);
     // Fired when a game row is clicked; carries the app id to launch.
     callback game_clicked(int);
+    // Fired by the downloads toolbar button; the app logic rescans.
+    callback downloads_refresh_requested;
 
     HorizontalLayout {
         spacing: 0;
@@ -197,7 +273,8 @@ export component AppWindow inherits Window {
                             horizontal-stretch: 1;
                         }
 
-                        Rectangle {
+                        // Search applies to the game list; hidden elsewhere.
+                        if root.active_section == Section.library : Rectangle {
                             width: 240px;
                             vertical-stretch: 0;
 
@@ -251,10 +328,48 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // --- Other sections: placeholders ---
-                if root.active_section != Section.library : Text {
-                    text: root.active_section == Section.downloads ? "Загрузки появятся на следующем этапе."
-                        : "Настройки появятся на следующем этапе.";
+                // --- Downloads section: active downloads or a hint ---
+                if root.active_section == Section.downloads : VerticalLayout {
+                    spacing: 0;
+
+                    // Toolbar with the manual refresh button.
+                    Rectangle {
+                        height: 44px;
+
+                        SmallButton {
+                            // Pinned to the right edge: 96px button width
+                            // plus 20px right padding.
+                            x: parent.width - 116px;
+                            // Vertically centered: (44px - 28px) / 2.
+                            y: 8px;
+                            label: "Обновить";
+                            clicked => {
+                                root.downloads_refresh_requested();
+                            }
+                        }
+                    }
+
+                    if root.download_entries.length > 0 : ListView {
+                        vertical-stretch: 1;
+
+                        for entry in root.download_entries : DownloadRow {
+                            game: entry;
+                        }
+                    }
+
+                    if root.download_entries.length == 0 : Text {
+                        text: root.downloads_hint;
+                        color: #8a8a90;
+                        font-size: 13px;
+                        vertical-stretch: 1;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // --- Settings section: placeholder ---
+                if root.active_section == Section.settings : Text {
+                    text: "Настройки появятся на следующем этапе.";
                     color: #8a8a90;
                     font-size: 13px;
                     vertical-stretch: 1;
