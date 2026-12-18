@@ -3,11 +3,16 @@
 // Palette (black + orange instead of Steam's black + blue):
 //   window/content background  #131316
 //   sidebar background         #0d0d10
-//   hover surface              #1d1d23
+//   glass header               #17171ab3 + backdrop-blur over the content
+//   hover surface              #1d1d23 (rows) / #ffffff12 (nav items)
 //   neutral surface            #1e1e24 / #26262c (hover)
-//   separators                 #24242a
+//   separators                 #24242a / #2a2a30 (under the glass header)
 //   text primary/secondary/dim #f2f2f4 / #9b9ba3 / #6c6c74
 //   accent                     #ff7b1c (hover #ff9346, tint #ff7b1c22)
+//
+// Motion ("liquid glass"): the nav pill glides between sections, hovers and
+// active tints cross-fade, and the header is translucent glass that blurs
+// the list scrolling underneath it (Rectangle `backdrop-blur`).
 
 import { LineEdit, ListView } from "std-widgets.slint";
 
@@ -26,7 +31,10 @@ export struct GameEntry {
     library: string,
 }
 
-// Sidebar navigation item: a rounded pill that lights up orange when active.
+// Sidebar navigation item: a transparent row that lights up on hover.
+// The orange "active" pill is a single element that slides between items
+// (see the sidebar in AppWindow), so this component only handles hover and
+// the text color.
 component NavItem inherits Rectangle {
     in property <string> label;
     in property <bool> active: false;
@@ -36,17 +44,11 @@ component NavItem inherits Rectangle {
 
     height: 40px;
     border-radius: 8px;
-    background: root.active ? #ff7b1c22 : root.hovered ? #1d1d23 : transparent;
-
-    // Orange indicator bar on the left edge of the active item.
-    Rectangle {
-        width: 3px;
-        height: 16px;
-        x: 0;
-        y: (parent.height - 16px) / 2;
-        border-radius: 2px;
-        background: #ff7b1c;
-        visible: root.active;
+    // Subtle white tint: readable both on the sidebar and over the pill.
+    background: root.hovered ? #ffffff12 : transparent;
+    animate background {
+        duration: 150ms;
+        easing: ease-out;
     }
 
     HorizontalLayout {
@@ -58,6 +60,10 @@ component NavItem inherits Rectangle {
             color: root.active ? #ffa04d : #b4b4b8;
             font-size: 13px;
             vertical-alignment: center;
+            animate color {
+                duration: 150ms;
+                easing: ease-out;
+            }
         }
     }
 
@@ -79,6 +85,10 @@ component GameRow inherits Rectangle {
 
     height: 60px;
     background: root.hovered ? #1d1d23 : transparent;
+    animate background {
+        duration: 150ms;
+        easing: ease-out;
+    }
 
     HorizontalLayout {
         padding-left: 20px;
@@ -172,6 +182,10 @@ component SmallButton inherits Rectangle {
     background: root.primary
         ? (root.hovered ? #ff9346 : #ff7b1c)
         : (root.hovered ? #26262c : #1e1e24);
+    animate background {
+        duration: 150ms;
+        easing: ease-out;
+    }
 
     HorizontalLayout {
         Text {
@@ -199,6 +213,12 @@ export component AppWindow inherits Window {
 
     in-out property <Section> active_section: Section.library;
     in-out property <string> search_text;
+
+    // Vertical offset (sidebar coordinates) of the sliding nav pill for the
+    // active section: 48px wordmark + 1px separator + 8px nav padding, plus
+    // 42px per item (40px item + 2px spacing).
+    property <length> nav_pill_y: root.active_section == Section.library ? 57px
+        : root.active_section == Section.downloads ? 99px : 141px;
 
     // Game list of the Library section, refreshed by the app logic.
     in-out property <[GameEntry]> game_entries: [];
@@ -244,6 +264,22 @@ export component AppWindow inherits Window {
         Rectangle {
             width: 200px;
             background: #0d0d10;
+
+            // Sliding orange pill marking the active nav item. Declared
+            // before the nav layout so the labels render on top of it, and
+            // animated so it glides between items on section changes.
+            Rectangle {
+                x: 8px;
+                y: root.nav_pill_y;
+                width: parent.width - 16px;
+                height: 40px;
+                border-radius: 8px;
+                background: #ff7b1c22;
+                animate y {
+                    duration: 250ms;
+                    easing: ease-out-quart;
+                }
+            }
 
             VerticalLayout {
                 spacing: 0;
@@ -310,50 +346,11 @@ export component AppWindow inherits Window {
             horizontal-stretch: 1;
             background: #131316;
 
-            VerticalLayout {
-                spacing: 0;
-
-                // Header with search
-                Rectangle {
-                    height: 56px;
-                    background: #131316;
-
-                    HorizontalLayout {
-                        padding-left: 20px;
-                        padding-right: 20px;
-                        spacing: 12px;
-
-                        Text {
-                            text: root.active_section == Section.library ? "Библиотека"
-                                : root.active_section == Section.downloads ? "Загрузки"
-                                : "Настройки";
-                            font-size: 18px;
-                            font-weight: 600;
-                            color: #f2f2f4;
-                            vertical-alignment: center;
-                            horizontal-stretch: 1;
-                        }
-
-                        // Search applies to the game list; hidden elsewhere.
-                        if root.active_section == Section.library : Rectangle {
-                            width: 240px;
-                            vertical-stretch: 0;
-
-                            LineEdit {
-                                placeholder-text: "Поиск...";
-                                text <=> root.search_text;
-                                edited(txt) => {
-                                    root.search_changed(txt);
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Rectangle {
-                    height: 1px;
-                    background: #24242a;
-                }
+            // Section content fills the whole area and starts below the
+            // floating glass header, so lists scroll underneath the glass.
+            Rectangle {
+                y: 56px;
+                height: parent.height - 56px;
 
                 // --- Library section: game list or an empty-state hint ---
                 if root.active_section == Section.library : VerticalLayout {
@@ -489,6 +486,53 @@ export component AppWindow inherits Window {
 
                     Rectangle { vertical-stretch: 1; }
                 }
+            }
+
+            // Floating "liquid glass" header: a translucent surface blurred
+            // by `backdrop-blur` over whatever scrolls beneath it. Declared
+            // after the sections so it renders on top of them.
+            Rectangle {
+                height: 56px;
+                background: #17171ab3;
+                backdrop-blur: 10px;
+
+                HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 20px;
+                    spacing: 12px;
+
+                    Text {
+                        text: root.active_section == Section.library ? "Библиотека"
+                            : root.active_section == Section.downloads ? "Загрузки"
+                            : "Настройки";
+                        font-size: 18px;
+                        font-weight: 600;
+                        color: #f2f2f4;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+
+                    // Search applies to the game list; hidden elsewhere.
+                    if root.active_section == Section.library : Rectangle {
+                        width: 240px;
+                        vertical-stretch: 0;
+
+                        LineEdit {
+                            placeholder-text: "Поиск...";
+                            text <=> root.search_text;
+                            edited(txt) => {
+                                root.search_changed(txt);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Hairline closing the glass header from below.
+            Rectangle {
+                y: 55px;
+                height: 1px;
+                background: #2a2a30;
             }
         }
     }
