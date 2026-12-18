@@ -11,6 +11,7 @@
 //!     "name"       "Team Fortress 2"
 //!     "installdir" "Team Fortress 2"
 //!     "StateFlags" "4"
+//!     "BytesToDownload" "0"
 //! }
 //! ```
 //!
@@ -46,6 +47,9 @@ pub struct AppManifest {
     pub last_played: Option<u64>,
     /// Raw `StateFlags` value; `0` when missing or unparsable.
     pub state_flags: u32,
+    /// Bytes still to download (`BytesToDownload`); `0` when missing or
+    /// unparsable. Non-zero while Steam is updating the game.
+    pub bytes_to_download: u64,
 }
 
 impl AppManifest {
@@ -70,12 +74,16 @@ pub struct InstalledGame {
     pub last_played: Option<u64>,
     /// Library folder the game belongs to.
     pub library: PathBuf,
+    /// Bytes still to download; `0` when the game is fully up to date.
+    /// Non-zero while Steam is updating the game.
+    pub bytes_to_download: u64,
 }
 
 /// Parses the content of an `appmanifest_*.acf` file.
 ///
 /// Reads the `"AppState"` object and extracts `appid`, `name`, `installdir`,
-/// `SizeOnDisk`, `LastPlayed` and `StateFlags`; every other field is ignored.
+/// `SizeOnDisk`, `LastPlayed`, `StateFlags` and `BytesToDownload`; every other
+/// field is ignored.
 /// `appid`, `name` and `installdir` are required — a missing or unparsable
 /// `appid` is reported as [`ParseError::InvalidEntry`]. All numbers are
 /// strings in the file; unparsable optional numbers fall back to `0` / `None`.
@@ -89,6 +97,7 @@ pub fn parse_app_manifest(acf: &str) -> Result<AppManifest, ParseError> {
     let mut size_on_disk = 0u64;
     let mut last_played: Option<u64> = None;
     let mut state_flags = 0u32;
+    let mut bytes_to_download = 0u64;
 
     for (key, value) in &fields {
         if key.eq_ignore_ascii_case("appid") {
@@ -103,6 +112,8 @@ pub fn parse_app_manifest(acf: &str) -> Result<AppManifest, ParseError> {
             last_played = value.parse().ok();
         } else if key.eq_ignore_ascii_case("stateflags") {
             state_flags = value.parse().unwrap_or(0);
+        } else if key.eq_ignore_ascii_case("bytestodownload") {
+            bytes_to_download = value.parse().unwrap_or(0);
         }
     }
 
@@ -113,6 +124,7 @@ pub fn parse_app_manifest(acf: &str) -> Result<AppManifest, ParseError> {
         size_on_disk,
         last_played,
         state_flags,
+        bytes_to_download,
     })
 }
 
@@ -155,6 +167,7 @@ pub fn scan_installed_games(libraries: &[PathBuf]) -> Vec<InstalledGame> {
                 size_on_disk: manifest.size_on_disk,
                 last_played: manifest.last_played,
                 library: library.clone(),
+                bytes_to_download: manifest.bytes_to_download,
             });
         }
     }
@@ -267,9 +280,25 @@ mod tests {
                 size_on_disk: 48573243456,
                 last_played: Some(1765900000),
                 state_flags: 6,
+                bytes_to_download: 0,
             }
         );
         assert!(manifest.is_fully_installed());
+    }
+
+    #[test]
+    fn parses_update_fields() {
+        // A game mid-update: StateFlags keeps bit 4 but BytesToDownload > 0.
+        let acf = "\"AppState\"\n{\n\t\"appid\"\t\t\"251570\"\n\t\"name\"\t\t\"Zero Sievert\"\n\t\"installdir\"\t\t\"Zero Sievert\"\n\t\"StateFlags\"\t\"6\"\n\t\"SizeOnDisk\"\t\"1024\"\n\t\"BytesToDownload\"\t\"4831838208\"\n}\n";
+        let manifest = parse_app_manifest(acf).unwrap();
+        assert_eq!(manifest.bytes_to_download, 4_831_838_208);
+        assert!(manifest.is_fully_installed());
+    }
+
+    #[test]
+    fn missing_bytes_to_download_defaults_to_zero() {
+        let manifest = parse_app_manifest(&manifest_acf(440, "Team Fortress 2", 4)).unwrap();
+        assert_eq!(manifest.bytes_to_download, 0);
     }
 
     #[test]

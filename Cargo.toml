@@ -10,6 +10,14 @@ slint = "1.19"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
+# Direct WinAPI bindings for process inspection (game running detection).
+# Features kept minimal: only the types and functions used in
+# `src/steam/processes.rs` are compiled in.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+] }
 
 [build-dependencies]
 slint-build = "1.19"

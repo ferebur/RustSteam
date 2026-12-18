@@ -22,6 +22,14 @@ export enum Section {
     settings,
 }
 
+// State badge shown under a game row: updating takes precedence over
+// running, which takes precedence over installed.
+export enum GameStatus {
+    installed,
+    running,
+    updating,
+}
+
 // One entry of the game list, prepared by the app logic.
 export struct GameEntry {
     name: string,
@@ -29,6 +37,7 @@ export struct GameEntry {
     app_id: int,
     size_text: string,
     library: string,
+    status: GameStatus,
 }
 
 // Sidebar navigation item: a transparent row that lights up on hover.
@@ -75,6 +84,38 @@ component NavItem inherits Rectangle {
     }
 }
 
+// Small status pill rendered at the right edge of a game row.
+component StatusBadge inherits Rectangle {
+    in property <GameStatus> status;
+
+    property <string> label: root.status == GameStatus.updating ? "Обновить"
+        : root.status == GameStatus.running ? "Запущена"
+        : "Установлено";
+    property <color> text_color: root.status == GameStatus.updating ? #ffa04d
+        : root.status == GameStatus.running ? #7ec97e
+        : #9b9ba3;
+    property <color> tint: root.status == GameStatus.updating ? #ff7b1c22
+        : root.status == GameStatus.running ? #7ec97e1a
+        : #ffffff0d;
+
+    // Fixed width so the pill always fits its longest label
+    // ("Установлено") without depending on font metrics.
+    width: 96px;
+    height: 20px;
+    border-radius: 10px;
+    background: root.tint;
+
+    // Fills the pill (elements outside a layout default to 100% x 100% of
+    // the parent), so both alignments center the label.
+    Text {
+        text: root.label;
+        color: root.text_color;
+        font-size: 11px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
 // One row of the game list: the game name plus a dimmed detail line.
 component GameRow inherits Rectangle {
     in property <GameEntry> game;
@@ -90,9 +131,10 @@ component GameRow inherits Rectangle {
         easing: ease-out;
     }
 
+    // Text block; the right padding keeps it clear of the status badge.
     HorizontalLayout {
         padding-left: 20px;
-        padding-right: 20px;
+        padding-right: 120px;
         spacing: 12px;
 
         VerticalLayout {
@@ -110,6 +152,14 @@ component GameRow inherits Rectangle {
                 font-size: 12px;
             }
         }
+    }
+
+    // Status pill pinned to the right edge, vertically centered; `self`
+    // refers to the badge instance itself.
+    StatusBadge {
+        x: parent.width - self.width - 20px;
+        y: (parent.height - self.height) / 2;
+        status: root.game.status;
     }
 
     // Thin separator at the bottom of the row.

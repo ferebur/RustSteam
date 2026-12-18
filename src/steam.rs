@@ -7,3 +7,4 @@ pub mod downloads;
 pub mod launch;
 pub mod library;
 pub mod manifest;
+pub mod processes;
