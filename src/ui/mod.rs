@@ -9,6 +9,7 @@
 use std::sync::{Arc, Mutex};
 
 use ruststeam::steam::discovery::{discover_library_folders, DiscoveryError};
+use ruststeam::steam::launch::launch;
 use ruststeam::steam::manifest::{scan_installed_games, InstalledGame};
 
 slint::include_modules!();
@@ -26,6 +27,24 @@ pub fn run() -> Result<(), slint::PlatformError> {
         app.on_nav_clicked(move |section| {
             if let Some(app) = app_weak.upgrade() {
                 app.set_active_section(section);
+            }
+        });
+    }
+
+    // Clicking a game row launches it through the steam:// protocol. The
+    // outcome is fire-and-forget; a failure is shown as a status hint.
+    {
+        let app_weak = app.as_weak();
+        app.on_game_clicked(move |app_id| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            // Steam app ids are positive u32 values; the UI carries an i32.
+            let outcome = u32::try_from(app_id)
+                .map_err(|_| "Некорректный идентификатор игры.".to_string())
+                .and_then(|id| launch(id).map_err(|err| err.to_string()));
+            if let Err(message) = outcome {
+                app.set_status_hint(message.into());
             }
         });
     }

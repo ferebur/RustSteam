@@ -49,6 +49,8 @@ component NavItem inherits Rectangle {
 // One row of the game list: the game name plus a dimmed detail line.
 component GameRow inherits Rectangle {
     in property <GameEntry> game;
+    // Fired when the row is activated; carries the app id to launch.
+    callback launch_requested(int);
 
     property <bool> hovered: touch_area.has-hover;
 
@@ -85,7 +87,12 @@ component GameRow inherits Rectangle {
         background: #2c2c30;
     }
 
-    touch_area := TouchArea {}
+    touch_area := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => {
+            root.launch_requested(root.game.app_id);
+        }
+    }
 }
 
 export component AppWindow inherits Window {
@@ -102,11 +109,15 @@ export component AppWindow inherits Window {
     // Message shown instead of the list while it is empty (scanning, no
     // games installed, or a discovery error).
     in-out property <string> library_hint: "Сканирование библиотек…";
+    // Transient message below the list (e.g. a launch error); empty hides it.
+    in-out property <string> status_hint: "";
 
     callback nav_clicked(Section);
     // Fired on every edit of the search field; the app logic re-filters the
     // game list in response.
     callback search_changed(string);
+    // Fired when a game row is clicked; carries the app id to launch.
+    callback game_clicked(int);
 
     HorizontalLayout {
         spacing: 0;
@@ -215,6 +226,9 @@ export component AppWindow inherits Window {
 
                         for entry in root.game_entries : GameRow {
                             game: entry;
+                            launch_requested(id) => {
+                                root.game_clicked(id);
+                            }
                         }
                     }
 
@@ -223,6 +237,15 @@ export component AppWindow inherits Window {
                         color: #8a8a90;
                         font-size: 13px;
                         vertical-stretch: 1;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    if root.status_hint != "" : Text {
+                        text: root.status_hint;
+                        color: #c47a5a;
+                        font-size: 12px;
+                        height: 28px;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
