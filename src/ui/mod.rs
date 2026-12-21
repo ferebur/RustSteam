@@ -55,6 +55,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 .map_err(|_| "Некорректный идентификатор игры.".to_string())
                 .and_then(|id| launch(id).map_err(|err| err.to_string()));
             if let Err(message) = outcome {
+                ruststeam::log::log_error(&message);
                 app.set_status_hint(message.into());
             }
         });
@@ -69,9 +70,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
         Err(err) => (Settings::default(), Some(err)),
     };
     if let Some(err) = load_error {
-        app.set_settings_hint(
-            format!("Не удалось прочитать настройки: {err}. Действует автопоиск Steam.").into(),
-        );
+        let message = format!("Не удалось прочитать настройки: {err}. Действует автопоиск Steam.");
+        ruststeam::log::log_error(&message);
+        app.set_settings_hint(message.into());
     }
     // Current Steam path override, shared between the callbacks and the scan
     // threads (each thread gets a snapshot).
@@ -142,7 +143,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
             })
             .save(&settings_path)
             {
-                app.set_settings_hint(format!("Не удалось сохранить настройки: {err}.").into());
+                let message = format!("Не удалось сохранить настройки: {err}.");
+                ruststeam::log::log_error(&message);
+                app.set_settings_hint(message.into());
                 return;
             }
             *lock_override(&steam_override) = Some(path);
@@ -172,7 +175,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
                     refresh_library(&app_weak, &all_games, &steam_override);
                 }
                 Err(err) => {
-                    app.set_settings_hint(format!("Не удалось сохранить настройки: {err}.").into());
+                    let message = format!("Не удалось сохранить настройки: {err}.");
+                    ruststeam::log::log_error(&message);
+                    app.set_settings_hint(message.into());
                 }
             }
         });
@@ -312,10 +317,13 @@ fn refresh_library(
                     show_filtered_games(&app, &all_games, &app.get_search_text());
                 }
                 Err(DiscoveryError::SteamNotFound) => {
+                    ruststeam::log::log_error("Steam не найден на этом компьютере.");
                     app.set_library_hint("Steam не найден на этом компьютере.".into());
                 }
                 Err(err) => {
-                    app.set_library_hint(format!("Не удалось найти игры: {err}").into());
+                    let message = format!("Не удалось найти игры: {err}");
+                    ruststeam::log::log_error(&message);
+                    app.set_library_hint(message.into());
                 }
             }
             // Start the downloads scan; it reads the download state from the
@@ -354,10 +362,13 @@ fn refresh_downloads(app: &AppWindow, steam_override: &Arc<Mutex<Option<PathBuf>
                     });
                 }
                 Err(DiscoveryError::SteamNotFound) => {
+                    ruststeam::log::log_error("Steam не найден на этом компьютере.");
                     app.set_downloads_hint("Steam не найден на этом компьютере.".into());
                 }
                 Err(err) => {
-                    app.set_downloads_hint(format!("Не удалось проверить загрузки: {err}").into());
+                    let message = format!("Не удалось проверить загрузки: {err}");
+                    ruststeam::log::log_error(&message);
+                    app.set_downloads_hint(message.into());
                 }
             }
         });
