@@ -22,12 +22,13 @@ export enum Section {
     settings,
 }
 
-// State badge shown under a game row: updating takes precedence over
-// running, which takes precedence over installed.
+// State badge shown under a game row, in priority order: running, needs
+// update, recently updated, installed.
 export enum GameStatus {
     installed,
+    updated,
     running,
-    updating,
+    needs_update,
 }
 
 // One entry of the game list, prepared by the app logic.
@@ -35,8 +36,8 @@ export struct GameEntry {
     name: string,
     // Steam app ids fit comfortably into a 32-bit signed integer.
     app_id: int,
+    // Size on disk for library rows, download progress for download rows.
     size_text: string,
-    library: string,
     status: GameStatus,
 }
 
@@ -88,15 +89,18 @@ component NavItem inherits Rectangle {
 component StatusBadge inherits Rectangle {
     in property <GameStatus> status;
 
-    property <string> label: root.status == GameStatus.updating ? "Обновить"
+    property <string> label: root.status == GameStatus.needs_update ? "Обновить"
         : root.status == GameStatus.running ? "Запущена"
+        : root.status == GameStatus.updated ? "Обновлено"
         : "Установлено";
-    property <color> text_color: root.status == GameStatus.updating ? #ffa04d
+    property <color> text_color: root.status == GameStatus.needs_update ? #ffa04d
         : root.status == GameStatus.running ? #7ec97e
-        : #9b9ba3;
-    property <color> tint: root.status == GameStatus.updating ? #ff7b1c22
+        : root.status == GameStatus.updated ? #a5d6a7
+        : #66c0f4;
+    property <color> tint: root.status == GameStatus.needs_update ? #ff7b1c22
         : root.status == GameStatus.running ? #7ec97e1a
-        : #ffffff0d;
+        : root.status == GameStatus.updated ? #a5d6a71a
+        : #66c0f41a;
 
     // Fixed width so the pill always fits its longest label
     // ("Установлено") without depending on font metrics.
@@ -147,7 +151,7 @@ component GameRow inherits Rectangle {
                 font-size: 14px;
             }
             Text {
-                text: "{root.game.app_id} · {root.game.size_text} · {root.game.library}";
+                text: "{root.game.app_id} · {root.game.size_text}";
                 color: #8f8f97;
                 font-size: 12px;
             }

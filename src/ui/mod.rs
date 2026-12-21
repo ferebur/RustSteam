@@ -17,7 +17,8 @@ use ruststeam::steam::discovery::{
 use ruststeam::steam::downloads::{scan_active_downloads, ActiveDownload};
 use ruststeam::steam::launch::launch;
 use ruststeam::steam::manifest::{scan_installed_games, InstalledGame};
-use ruststeam::steam::processes::{is_game_running, running_process_image_paths};
+use ruststeam::steam::processes::running_app_id;
+use ruststeam::steam::status::{game_status, GameStatus as CoreGameStatus};
 
 slint::include_modules!();
 
@@ -104,11 +105,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
     // The downloads toolbar button rescans the active downloads.
     {
         let app_weak = app.as_weak();
-        let all_games = Arc::clone(&all_games);
         let steam_override = Arc::clone(&steam_override);
         app.on_downloads_refresh_requested(move || {
             if let Some(app) = app_weak.upgrade() {
-                refresh_downloads(&app, &all_games, &steam_override);
+                refresh_downloads(&app, &steam_override);
             }
         });
     }
@@ -232,30 +232,32 @@ fn matches_query(game: &GameEntry, query: &str) -> bool {
         || game.app_id.to_string().contains(query)
 }
 
-/// Maps an installed game to its display representation. The status is
-/// computed from the manifest fields and the running-process snapshot:
-/// updating takes precedence over running, which takes precedence over
-/// installed.
-fn to_game_entry(game: &InstalledGame, running: &[PathBuf]) -> GameEntry {
+/// Maps an installed game to its display representation. The status badge
+/// comes from the pure [`game_status`] logic: running (per Steam's
+/// `RunningAppID`), needs update, recently updated or installed. `now_unix`
+/// is passed in so the two-hour "Обновлено" window stays testable.
+fn to_game_entry(game: &InstalledGame, running_app_id: Option<u32>, now_unix: u64) -> GameEntry {
     GameEntry {
         name: game.name.clone().into(),
         app_id: game.app_id as i32,
         size_text: format_size(game.size_on_disk).into(),
-        library: game.library.display().to_string().into(),
-        status: game_status(game, running),
+        status: badge_status(game_status(
+            game.app_id,
+            game.state_flags,
+            game.last_updated,
+            running_app_id,
+            now_unix,
+        )),
     }
 }
 
-/// Status badge of a scanned game: updating while bytes are left to
-/// download, running while its executable is among `running`, installed
-/// otherwise.
-fn game_status(game: &InstalledGame, running: &[PathBuf]) -> GameStatus {
-    if game.bytes_to_download > 0 {
-        GameStatus::Updating
-    } else if is_game_running(&game.library, &game.install_dir, running) {
-        GameStatus::Running
-    } else {
-        GameStatus::Installed
+/// Maps the core game status onto the Slint badge enum.
+fn badge_status(status: CoreGameStatus) -> GameStatus {
+    match status {
+        CoreGameStatus::Running => GameStatus::Running,
+        CoreGameStatus::NeedsUpdate => GameStatus::NeedsUpdate,
+        CoreGameStatus::Updated => GameStatus::Updated,
+        CoreGameStatus::Installed => GameStatus::Installed,
     }
 }
 
@@ -279,10 +281,15 @@ fn refresh_library(
             .and_then(|root| discover_libraries(&root).map(|libraries| (root, libraries)))
             .map(|(root, libraries)| {
                 let games = scan_installed_games(&libraries);
-                // One process snapshot for the whole list; taken after the
-                // manifest scan so the status is as fresh as possible.
-                let running = running_process_image_paths();
-                (root, games, running)
+                // One registry read and one timestamp for the whole list,
+                // taken after the manifest scan so the status is as fresh as
+                // possible.
+                let running_app_id = running_app_id();
+                let now_unix = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|since_epoch| since_epoch.as_secs())
+                    .unwrap_or(0);
+                (root, games, running_app_id, now_unix)
             });
         // Deliver the result to the UI thread. An error here means the
         // event loop is already gone, i.e. the app is shutting down.
@@ -291,11 +298,11 @@ fn refresh_library(
                 return;
             };
             match scanned {
-                Ok((root, games, running)) => {
+                Ok((root, games, running_app_id, now_unix)) => {
                     app.set_steam_root_text(root.display().to_string().into());
                     *lock_games(&all_games) = games
                         .iter()
-                        .map(|game| to_game_entry(game, &running))
+                        .map(|game| to_game_entry(game, running_app_id, now_unix))
                         .collect();
                     app.set_library_hint(if games.is_empty() {
                         "В библиотеках нет установленных игр.".into()
@@ -311,24 +318,19 @@ fn refresh_library(
                     app.set_library_hint(format!("Не удалось найти игры: {err}").into());
                 }
             }
-            // Start the downloads scan; the installed games are already
-            // known, so download rows can show real names.
-            refresh_downloads(&app, &all_games, &steam_override);
+            // Start the downloads scan; it reads the download state from the
+            // manifests, so it does not depend on the installed-games list.
+            refresh_downloads(&app, &steam_override);
         });
     });
 }
 
 /// Scans all libraries for active downloads in a background thread and
-/// pushes the result into the UI model. Each download's name is resolved
-/// against the installed-games list; a game that is not installed yet gets a
-/// placeholder name built from its app id.
-fn refresh_downloads(
-    app: &AppWindow,
-    all_games: &Arc<Mutex<Vec<GameEntry>>>,
-    steam_override: &Arc<Mutex<Option<PathBuf>>>,
-) {
+/// pushes the result into the UI model. The name and the progress come from
+/// the game's manifest, so the rows are correct even for games that are not
+/// installed yet.
+fn refresh_downloads(app: &AppWindow, steam_override: &Arc<Mutex<Option<PathBuf>>>) {
     let app = app.as_weak();
-    let all_games = Arc::clone(all_games);
     let steam_override = Arc::clone(steam_override);
     // Snapshot the override; the scan thread never touches the shared state.
     let override_root = lock_override(&steam_override).clone();
@@ -343,13 +345,7 @@ fn refresh_downloads(
             };
             match scanned {
                 Ok(downloads) => {
-                    let entries: Vec<GameEntry> = downloads
-                        .iter()
-                        .map(|download| {
-                            let name = find_game_name(&all_games, download.app_id);
-                            to_download_entry(download, name)
-                        })
-                        .collect();
+                    let entries: Vec<GameEntry> = downloads.iter().map(to_download_entry).collect();
                     app.set_download_entries(slint::ModelRc::new(slint::VecModel::from(entries)));
                     app.set_downloads_hint(if downloads.is_empty() {
                         "Активных загрузок нет.".into()
@@ -370,26 +366,29 @@ fn refresh_downloads(
 
 /// Maps an active download to its display representation. Downloads are
 /// listed in their own section without status badges, so the status is set
-/// to the neutral `Installed`.
-fn to_download_entry(download: &ActiveDownload, name: String) -> GameEntry {
+/// to the neutral `Installed`; `size_text` carries the progress.
+fn to_download_entry(download: &ActiveDownload) -> GameEntry {
     GameEntry {
-        name: name.into(),
+        name: download.name.clone().into(),
         app_id: download.app_id as i32,
-        size_text: format_size(download.downloaded_bytes).into(),
-        library: download.library.display().to_string().into(),
+        size_text: format_progress(download.downloaded_bytes, download.total_bytes).into(),
         status: GameStatus::Installed,
     }
 }
 
-/// Display name of the game with `app_id`: the name from the installed-games
-/// list when the game is installed, otherwise a placeholder built from the
-/// app id (a downloading game need not be installed yet).
-fn find_game_name(all_games: &Mutex<Vec<GameEntry>>, app_id: u32) -> String {
-    lock_games(all_games)
-        .iter()
-        .find(|game| game.app_id == app_id as i32)
-        .map(|game| game.name.as_str().to_string())
-        .unwrap_or_else(|| format!("Игра {app_id}"))
+/// Formats download progress as `1.0 GB из 4.0 GB (25%)`.
+fn format_progress(downloaded: u64, total: u64) -> String {
+    let percent = downloaded
+        .saturating_mul(100)
+        .checked_div(total)
+        .unwrap_or(0)
+        .min(100);
+    format!(
+        "{} из {} ({}%)",
+        format_size(downloaded),
+        format_size(total),
+        percent
+    )
 }
 
 /// Formats a byte count as a short human-readable string, e.g. `45.2 GB`.
@@ -409,13 +408,16 @@ fn format_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        find_game_name, format_size, game_status, matches_query, to_download_entry, GameEntry,
-        GameStatus, BYTES_PER_MB,
+        badge_status, format_progress, format_size, matches_query, to_download_entry,
+        to_game_entry, GameEntry, GameStatus, BYTES_PER_MB,
     };
     use ruststeam::steam::downloads::ActiveDownload;
     use ruststeam::steam::manifest::InstalledGame;
+    use ruststeam::steam::status::GameStatus as CoreGameStatus;
     use std::path::PathBuf;
-    use std::sync::Mutex;
+
+    /// Fixed "now" for the status tests.
+    const NOW: u64 = 1_800_000_000;
 
     #[test]
     fn formats_sizes() {
@@ -433,7 +435,6 @@ mod tests {
             name: "Team Fortress 2".into(),
             app_id: 440,
             size_text: "45.2 GB".into(),
-            library: r"C:\Steam".into(),
             status: GameStatus::Installed,
         };
         assert!(matches_query(&game, ""));
@@ -443,114 +444,105 @@ mod tests {
     }
 
     #[test]
-    fn download_entry_shows_downloaded_bytes() {
+    fn download_entry_shows_progress() {
         let download = ActiveDownload {
             app_id: 730,
+            name: "Counter-Strike 2".to_string(),
             library: PathBuf::from(r"C:\Steam"),
-            downloaded_bytes: 3 * BYTES_PER_MB / 2,
+            downloaded_bytes: 1_073_741_824,
+            total_bytes: 4_294_967_296,
         };
-        let entry = to_download_entry(&download, "Counter-Strike 2".to_string());
+        let entry = to_download_entry(&download);
         assert_eq!(entry.name.as_str(), "Counter-Strike 2");
         assert_eq!(entry.app_id, 730);
-        assert_eq!(entry.size_text.as_str(), "1 MB");
-        assert_eq!(entry.library.as_str(), r"C:\Steam");
+        assert_eq!(entry.size_text.as_str(), "1.0 GB из 4.0 GB (25%)");
         // Downloads are listed without badges; the status stays neutral.
         assert!(matches!(entry.status, GameStatus::Installed));
     }
 
     #[test]
-    fn game_name_prefers_installed_name() {
-        let games = Mutex::new(vec![GameEntry {
-            name: "Team Fortress 2".into(),
+    fn progress_is_clamped_and_handles_unknown_total() {
+        assert_eq!(format_progress(0, 0), "0 KB из 0 KB (0%)");
+        assert_eq!(
+            format_progress(512 * BYTES_PER_MB, 1024 * BYTES_PER_MB),
+            "512 MB из 1.0 GB (50%)"
+        );
+        // A downloaded count above the reported total never exceeds 100%.
+        assert_eq!(format_progress(2_048, 1_024), "2 KB из 1 KB (100%)");
+    }
+
+    /// Builds an installed game with the given `StateFlags` and
+    /// `LastUpdated`; the other fields do not influence the status.
+    fn installed_game(state_flags: u32, last_updated: u64) -> InstalledGame {
+        InstalledGame {
             app_id: 440,
-            size_text: "45.2 GB".into(),
-            library: r"C:\Steam".into(),
-            status: GameStatus::Installed,
-        }]);
-        assert_eq!(find_game_name(&games, 440), "Team Fortress 2");
-        // A game that is not installed yet falls back to its app id.
-        assert_eq!(find_game_name(&games, 730), "Игра 730");
-    }
-
-    /// A real temp directory tree backing the status tests. The helpers
-    /// under test canonicalize paths, so the library and the game
-    /// executable must exist on disk. Removed on drop.
-    struct GameFixture {
-        root: PathBuf,
-        game: InstalledGame,
-        /// Path of the game executable inside the install directory.
-        exe: PathBuf,
-    }
-
-    impl GameFixture {
-        fn new(tag: &str, bytes_to_download: u64) -> Self {
-            let nanos = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0);
-            let root = std::env::temp_dir()
-                .join(format!("ruststeam-ui-{tag}-{}-{nanos}", std::process::id()));
-            let exe_dir = root
-                .join("steamapps")
-                .join("common")
-                .join("Team Fortress 2");
-            std::fs::create_dir_all(&exe_dir).expect("create fixture library");
-            let exe = exe_dir.join("tf_win64.exe");
-            std::fs::write(&exe, b"").expect("write fixture exe");
-            let game = InstalledGame {
-                app_id: 440,
-                name: "Team Fortress 2".to_string(),
-                install_dir: "Team Fortress 2".to_string(),
-                size_on_disk: 1024,
-                last_played: None,
-                library: root.clone(),
-                bytes_to_download,
-            };
-            Self { root, game, exe }
-        }
-    }
-
-    impl Drop for GameFixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.root);
+            name: "Team Fortress 2".to_string(),
+            install_dir: "Team Fortress 2".to_string(),
+            size_on_disk: 1024,
+            last_played: None,
+            library: PathBuf::from(r"C:\Steam"),
+            bytes_to_download: 0,
+            state_flags,
+            last_updated,
         }
     }
 
     #[test]
-    fn updating_takes_precedence_over_running() {
-        let fixture = GameFixture::new("updating", 4096);
-        let running = vec![fixture.exe.clone()];
+    fn badge_status_maps_every_core_status() {
         assert!(matches!(
-            game_status(&fixture.game, &running),
-            GameStatus::Updating
-        ));
-    }
-
-    #[test]
-    fn running_takes_precedence_over_installed() {
-        let fixture = GameFixture::new("running", 0);
-        let running = vec![fixture.exe.clone()];
-        assert!(matches!(
-            game_status(&fixture.game, &running),
+            badge_status(CoreGameStatus::Running),
             GameStatus::Running
         ));
+        assert!(matches!(
+            badge_status(CoreGameStatus::NeedsUpdate),
+            GameStatus::NeedsUpdate
+        ));
+        assert!(matches!(
+            badge_status(CoreGameStatus::Updated),
+            GameStatus::Updated
+        ));
+        assert!(matches!(
+            badge_status(CoreGameStatus::Installed),
+            GameStatus::Installed
+        ));
     }
 
     #[test]
-    fn idle_game_is_installed() {
-        let fixture = GameFixture::new("idle", 0);
-        // A process outside the game directory never counts as "running".
-        let notepad_dir = fixture.root.join("System32");
-        std::fs::create_dir_all(&notepad_dir).expect("create notepad dir");
-        let notepad = notepad_dir.join("notepad.exe");
-        std::fs::write(&notepad, b"").expect("write notepad");
+    fn game_entry_status_follows_the_core_logic() {
+        // Fully installed and updated a minute ago.
+        let game = installed_game(4, NOW - 60);
+        // Steam reports this game as running → running badge.
         assert!(matches!(
-            game_status(&fixture.game, &[notepad]),
+            to_game_entry(&game, Some(440), NOW).status,
+            GameStatus::Running
+        ));
+        // Not running, updated within two hours → updated badge.
+        assert!(matches!(
+            to_game_entry(&game, None, NOW).status,
+            GameStatus::Updated
+        ));
+        // Three hours later the update window has passed → installed badge.
+        assert!(matches!(
+            to_game_entry(&game, None, NOW + 3 * 3600).status,
             GameStatus::Installed
         ));
-        // Without any running process the game is installed too.
+        // Update bits in StateFlags → needs-update badge, even when recent.
+        let updating = installed_game(6, NOW - 60);
         assert!(matches!(
-            game_status(&fixture.game, &[]),
+            to_game_entry(&updating, None, NOW).status,
+            GameStatus::NeedsUpdate
+        ));
+    }
+
+    #[test]
+    fn byte_counters_do_not_trigger_the_update_badge() {
+        // Regression: `BytesToDownload` is the size of the current download
+        // job, not a status signal. A game with leftover byte counters but
+        // clean StateFlags stays "installed".
+        let mut game = installed_game(4, NOW - 100_000);
+        game.bytes_to_download = 4_831_838_208;
+        assert!(matches!(
+            to_game_entry(&game, None, NOW).status,
             GameStatus::Installed
         ));
     }
