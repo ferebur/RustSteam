@@ -2,5 +2,6 @@
 //! without opening a window. The binary in `src/main.rs` links this crate.
 
 pub mod log;
+pub mod profile;
 pub mod settings;
 pub mod steam;

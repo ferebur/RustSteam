@@ -1,0 +1,304 @@
+import { Action, Theme } from "controls.slint";
+
+export enum GameStatus { installed, updated, running, needs-update }
+
+export struct GameEntry {
+    name: string,
+    app-id: int,
+    size-text: string,
+    status: GameStatus,
+    initials: string,
+    progress: int,
+    favorite: bool,
+    hidden: bool,
+    last-played: string,
+    has-played: bool,
+}
+
+// Requests originate in visible delegates. The Rust worker returns an image
+// on the event loop and invalidates only unresolved delegates.
+export global Art {
+    in property <int> generation;
+    in property <int> revision;
+    callback reset(string, bool);
+    callback lookup(int) -> image;
+    callback cached(int) -> image;
+    callback received(int, int, image);
+}
+
+export component Cover inherits Rectangle {
+    in property <GameEntry> game;
+    in property <bool> large;
+    private property <int> key: root.large ? -root.game.app-id : root.game.app-id;
+    private property <int> generation: Art.generation;
+    private property <int> revision: Art.revision;
+    private property <image> pixels;
+    private property <color> tint: Theme.swatch(mod(floor(root.game.app-id / 10), 6));
+    init => { root.pixels = Art.lookup(root.key); }
+    changed key => { root.pixels = Art.lookup(root.key); }
+    changed generation => { root.pixels = Art.lookup(root.key); }
+    changed revision => { if root.pixels.width == 0 { root.pixels = Art.cached(root.key); } }
+    background: @linear-gradient(130deg, root.tint.with-alpha(0.28), root.tint.with-alpha(0.055));
+    clip: true;
+    if root.pixels.width > 0 : Image {
+        source: root.pixels;
+        width: 100%; height: 100%;
+        image-fit: cover;
+    }
+    if root.pixels.width == 0 && root.large : Image {
+        source: @image-url("horizon.svg");
+        width: 100%; height: 100%;
+        image-fit: cover;
+    }
+    if root.pixels.width == 0 && !root.large : Text {
+        text: root.game.initials;
+        color: root.tint;
+        font-weight: 800;
+        font-size: min(42px, root.height * 0.43);
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export component StatusBadge inherits Rectangle {
+    in property <GameStatus> status;
+    callback update-requested;
+    private property <color> ink: root.status == GameStatus.needs-update ? #ffb56e
+        : root.status == GameStatus.running ? #77e7ac
+        : root.status == GameStatus.updated ? #a5e5a7 : #8fc6f4;
+    width: 106px;
+    height: 24px;
+    border-radius: 6px;
+    background: update.has-hover && update.enabled ? root.ink.with-alpha(0.27)
+        : root.ink.with-alpha(0.10);
+    Text {
+        text: root.status == GameStatus.needs-update ? "Обновить"
+            : root.status == GameStatus.running ? "Запущена"
+            : root.status == GameStatus.updated ? "Обновлено" : "Установлено";
+        color: root.ink;
+        font-size: 12px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    update := TouchArea {
+        enabled: root.status == GameStatus.needs-update;
+        mouse-cursor: pointer;
+        accessible-role: button;
+        accessible-label: "Обновить в Steam";
+        accessible-action-default => { if self.enabled { root.update-requested(); } }
+        clicked => { root.update-requested(); }
+    }
+}
+
+export component Star inherits Action {
+    in property <bool> favorite;
+    square: true;
+    icon: root.favorite ? @image-url("icons/star-filled.svg") : @image-url("icons/star.svg");
+    icon-color: root.favorite ? #ffd46b : root.hovered ? Theme.text : #cdd1df;
+    description: root.favorite ? "Убрать из избранного" : "В избранное";
+}
+
+export component Spotlight inherits Rectangle {
+    in property <GameEntry> game;
+    in property <int> count;
+    in property <int> index;
+    in property <bool> editable;
+    callback launch;
+    callback details;
+    callback favorite;
+    callback update;
+    callback step(int);
+    border-radius: 16px;
+    clip: true;
+    background: Theme.panel;
+    Cover { game: root.game; large: true; }
+    Rectangle {
+        background: @linear-gradient(90deg, #090b13f5 0%, #090b13c7 30%, #090b1330 72%, #090b130f 100%);
+    }
+    Rectangle { background: @linear-gradient(0deg, #07091499, #07091400 58%); }
+    TouchArea { mouse-cursor: pointer; clicked => { root.details(); } }
+    VerticalLayout {
+        x: 0px;
+        width: parent.width * 0.79;
+        padding-left: root.width < 720px ? 22px : 30px;
+        alignment: center;
+        spacing: root.height < 186px ? 7px : 11px;
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            cross-axis-alignment: center;
+            Rectangle { width: 20px; height: 2px; background: Theme.accent; }
+            Text {
+                text: root.game.has-played ? "НЕДАВНИЕ ЗАПУСКИ" : "БЫСТРЫЙ ЗАПУСК";
+                color: Theme.accent;
+                font-size: 11px;
+                letter-spacing: 1.5px;
+                font-weight: 700;
+            }
+        }
+        Text {
+            text: root.game.name;
+            color: Theme.text;
+            font-size: root.width < 760px || root.height < 190px ? 28px : 36px;
+            font-weight: 750;
+            overflow: elide;
+        }
+        if root.height >= 182px : HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            cross-axis-alignment: center;
+            if root.game.has-played : Image {
+                width: 14px; height: 14px; source: @image-url("icons/clock.svg"); colorize: #d3d5df;
+            }
+            Text {
+                text: (root.game.has-played ? root.game.last-played + "    ·    " : "") + root.game.size-text;
+                color: #d3d5df;
+                font-size: 13px;
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 9px;
+            padding-top: 5px;
+            cross-axis-alignment: center;
+            Action {
+                height: 40px;
+                width: 126px;
+                primary: true;
+                label: "Играть";
+                icon: @image-url("icons/play.svg");
+                clicked => { root.launch(); }
+            }
+            Star { enabled: root.editable; height: 40px; width: 40px; favorite: root.game.favorite; glass: true; clicked => { root.favorite(); } }
+            Action { square: true; height: 40px; width: 40px; glass: true; icon: @image-url("icons/info.svg"); description: "Об игре"; clicked => { root.details(); } }
+            if root.game.status != GameStatus.installed : StatusBadge {
+                status: root.game.status;
+                update-requested => { root.update(); }
+            }
+        }
+    }
+    if root.count > 1 : HorizontalLayout {
+        width: 140px;
+        height: 32px;
+        x: parent.width - self.width - 18px;
+        y: parent.height - self.height - 18px;
+        spacing: 6px;
+        cross-axis-alignment: center;
+        alignment: end;
+        for i in root.count : Rectangle {
+            width: i == root.index ? 17px : 5px;
+            height: 5px;
+            border-radius: 3px;
+            background: i == root.index ? Theme.accent : #ffffff8c;
+        }
+        Rectangle { width: 2px; }
+        Action { width: 30px; height: 30px; square: true; glass: true; description: "Предыдущая игра"; icon: @image-url("icons/left.svg"); clicked => { root.step(-1); } }
+        Action { width: 30px; height: 30px; square: true; glass: true; description: "Следующая игра"; icon: @image-url("icons/right.svg"); clicked => { root.step(1); } }
+    }
+}
+
+export component GameCard inherits Rectangle {
+    in property <GameEntry> game;
+    in property <bool> editable;
+    callback launch;
+    callback details;
+    callback favorite;
+    callback update;
+    border-radius: 12px;
+    clip: true;
+    background: hit.has-hover ? Theme.raised : Theme.panel;
+    animate background { duration: 100ms; }
+    accessible-role: button;
+    accessible-label: "Открыть карточку " + root.game.name;
+    accessible-action-default => { root.details(); }
+    Cover { y: 0px; height: root.height - 62px; game: root.game; }
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        Tooltip { text: @markdown("\{root.game.name}"); }
+        clicked => { root.details(); }
+    }
+    Star {
+        enabled: root.editable;
+        x: parent.width - self.width - 8px;
+        y: 8px;
+        width: 30px; height: 30px;
+        favorite: root.game.favorite;
+        glass: true;
+        clicked => { root.favorite(); }
+    }
+    HorizontalLayout {
+        y: root.height - self.height;
+        height: 62px;
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 6px;
+        cross-axis-alignment: center;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 3px;
+            Text { text: root.game.name; font-size: 14px; font-weight: 650; color: Theme.text; overflow: elide; }
+            if root.game.status == GameStatus.installed : Text { text: root.game.size-text; color: Theme.muted; font-size: 12px; }
+            if root.game.status != GameStatus.installed : StatusBadge {
+                status: root.game.status;
+                update-requested => { root.update(); }
+            }
+        }
+        Action {
+            height: 32px; width: 32px; square: true;
+            icon: @image-url("icons/play.svg");
+            primary: hit.has-hover || self.hovered;
+            icon-color: self.primary ? #101218 : Theme.accent;
+            description: "Играть в " + root.game.name;
+            clicked => { root.launch(); }
+        }
+    }
+}
+
+export component GameRow inherits Rectangle {
+    in property <GameEntry> game;
+    in property <bool> compact;
+    in property <bool> editable;
+    callback launch;
+    callback details;
+    callback favorite;
+    callback update;
+    height: root.compact ? 46px : 72px;
+    Rectangle {
+        height: parent.height - (root.compact ? 2px : 6px);
+        border-radius: 9px;
+        background: hit.has-hover ? Theme.raised : Theme.panel;
+        hit := TouchArea { mouse-cursor: pointer; clicked => { root.launch(); } }
+        HorizontalLayout {
+            cross-axis-alignment: center;
+            padding-left: 10px;
+            padding-right: 12px;
+            spacing: 10px;
+            if !root.compact : Cover { game: root.game; width: 100px; height: 47px; border-radius: 7px; }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 3px;
+                alignment: center;
+                Text { text: root.game.name; font-weight: 600; font-size: 14px; color: Theme.text; overflow: elide; }
+                if !root.compact : Text {
+                    text: root.game.size-text + (root.game.has-played ? "    ·    " + root.game.last-played : "");
+                    font-size: 12px;
+                    color: Theme.muted;
+                }
+            }
+            if root.compact : Text { text: root.game.size-text; font-size: 12px; color: Theme.muted; }
+            StatusBadge { status: root.game.status; update-requested => { root.update(); } }
+            Star { enabled: root.editable; width: 32px; height: 32px; favorite: root.game.favorite; tab: true; clicked => { root.favorite(); } }
+            Action { square: true; width: 32px; height: 32px; tab: true; icon: @image-url("icons/info.svg"); description: "Об игре"; clicked => { root.details(); } }
+            Action {
+                width: 32px; height: 32px; square: true;
+                icon: @image-url("icons/play.svg");
+                primary: hit.has-hover || self.hovered;
+                icon-color: self.primary ? #101218 : Theme.accent;
+                description: "Играть в " + root.game.name;
+                clicked => { root.launch(); }
+            }
+        }
+    }
+}

@@ -45,7 +45,33 @@ pub struct ActiveDownload {
 /// Unreadable and broken manifests are skipped. Results are deduplicated by
 /// app id (the first occurrence wins) and sorted by app id.
 pub fn scan_active_downloads(libraries: &[PathBuf]) -> Vec<ActiveDownload> {
-    let mut downloads = Vec::new();
+    scan_download_queue(libraries, None).active
+}
+
+#[derive(Default, Debug)]
+pub struct DownloadQueue {
+    pub active: Vec<ActiveDownload>,
+    pub waiting: Vec<PendingUpdate>,
+}
+
+#[derive(Debug)]
+pub struct PendingUpdate {
+    pub app_id: u32,
+    pub name: String,
+}
+
+impl DownloadQueue {
+    pub fn remaining(&self) -> u64 {
+        self.active.iter().fold(0u64, |sum, job| {
+            sum.saturating_add(job.total_bytes.saturating_sub(job.downloaded_bytes))
+        })
+    }
+}
+
+/// Read active jobs and installed games waiting for an update in one pass.
+/// File sizes alone never indicate whether a job is queued or active.
+pub fn scan_download_queue(libraries: &[PathBuf], running: Option<u32>) -> DownloadQueue {
+    let mut queue = DownloadQueue::default();
     let mut seen_app_ids = HashSet::new();
 
     for library in libraries {
@@ -67,13 +93,21 @@ pub fn scan_active_downloads(libraries: &[PathBuf]) -> Vec<ActiveDownload> {
             let Ok(manifest) = parse_app_manifest(&content) else {
                 continue;
             };
-            if manifest.state_flags & STATE_FLAGS_UPDATE_IN_PROGRESS == 0
-                || manifest.bytes_to_download == 0
-                || !seen_app_ids.insert(manifest.app_id)
-            {
+            let waiting =
+                super::status::waiting_for_update(manifest.app_id, manifest.state_flags, running);
+            let active = manifest.state_flags & STATE_FLAGS_UPDATE_IN_PROGRESS != 0
+                && manifest.bytes_to_download > 0;
+            if !(waiting || active) || !seen_app_ids.insert(manifest.app_id) {
                 continue;
             }
-            downloads.push(ActiveDownload {
+            if waiting {
+                queue.waiting.push(PendingUpdate {
+                    app_id: manifest.app_id,
+                    name: manifest.name,
+                });
+                continue;
+            }
+            queue.active.push(ActiveDownload {
                 app_id: manifest.app_id,
                 name: manifest.name,
                 library: library.clone(),
@@ -83,8 +117,11 @@ pub fn scan_active_downloads(libraries: &[PathBuf]) -> Vec<ActiveDownload> {
         }
     }
 
-    downloads.sort_by_key(|download| download.app_id);
-    downloads
+    queue.active.sort_by_key(|download| download.app_id);
+    queue
+        .waiting
+        .sort_by_cached_key(|game| game.name.to_lowercase());
+    queue
 }
 
 #[cfg(test)]
@@ -165,6 +202,23 @@ mod tests {
         assert!(found.iter().all(|download| download.library == root));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn separates_waiting_updates_and_clamps_each_remainder() {
+        let root = temp_library("queue");
+        let apps = root.join("steamapps");
+        write_manifest(&apps, 10, "Active", 1026, 250, 1_000);
+        write_manifest(&apps, 11, "Finished", 514, 1_001, 1_000);
+        write_manifest(&apps, 12, "Pending", 6, 0, 0);
+        write_manifest(&apps, 13, "Running", 6, 0, 100);
+        write_manifest(&apps, 14, "Not installed", 2, 0, 100);
+        let queue = super::scan_download_queue(std::slice::from_ref(&root), Some(13));
+        assert_eq!(queue.remaining(), 750);
+        assert_eq!(queue.active.len(), 2);
+        assert_eq!(queue.waiting.len(), 1);
+        assert_eq!(queue.waiting[0].app_id, 12);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

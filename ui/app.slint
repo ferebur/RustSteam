@@ -1,236 +1,23 @@
 import { LineEdit, ListView, ScrollView } from "std-widgets.slint";
-import { Action, EmptyState, Hint, Theme } from "controls.slint";
+import { Action, EmptyState, Hint, Theme, NavItem } from "controls.slint";
+import { Cover, Art, GameEntry, GameStatus } from "games.slint";
+import { LibraryPage, Scope, Filter } from "library.slint";
+import { Appearance, Collection, CollectionDialog, GameDetails, Edit } from "personal.slint";
+import { StoragePage, StorageGroup, StorageItem } from "storage.slint";
 
-export enum Section {
-    library,
-    downloads,
-    settings,
-}
-
-export enum PathSetting {
-    steam,
-    games,
-}
+export { Art, GameEntry, GameStatus, Scope, Filter, Collection, Edit, StorageGroup, StorageItem }
+export enum Section { library, downloads, storage, settings }
+export enum PathSetting { steam, games }
 
 // Physical pixels in the main window's client area.
-export struct ChatBounds {
-    left: int,
-    top: int,
-    width: int,
-    height: int,
-}
+export struct ChatBounds { left: int, top: int, width: int, height: int }
 
-// State badge shown under a game row, in priority order: running, needs
-// update, recently updated, installed.
-export enum GameStatus {
-    installed,
-    updated,
-    running,
-    needs_update,
-}
-
-// One entry of the game list, prepared by the app logic.
-export struct GameEntry {
-    name: string,
-    // Steam app ids fit comfortably into a 32-bit signed integer.
-    app_id: int,
-    // Size on disk for library rows, download progress for download rows.
-    size_text: string,
-    status: GameStatus,
-    initials: string,
-    progress: int,
-}
-
-// Small status pill rendered at the right edge of a game row.
-component StatusBadge inherits Rectangle {
-    in property <GameStatus> status;
-    callback update_requested();
-    out property <bool> hovered: update_area.enabled && update_area.has-hover;
-
-    property <string> label: root.status == GameStatus.needs_update ? "Обновить"
-        : root.status == GameStatus.running ? "Запущена"
-        : root.status == GameStatus.updated ? "Обновлено"
-        : "Установлено";
-    property <color> text_color: root.status == GameStatus.needs_update ? #ffa04d
-        : root.status == GameStatus.running ? #7ec97e
-        : root.status == GameStatus.updated ? #a5d6a7
-        : #66c0f4;
-    property <color> tint: root.status == GameStatus.needs_update ? #ff7b1c22
-        : root.status == GameStatus.running ? #7ec97e1a
-        : root.status == GameStatus.updated ? #a5d6a71a
-        : #66c0f41a;
-
-    // Fixed width so the pill always fits its longest label
-    // ("Установлено") without depending on font metrics.
-    width: 106px;
-    height: 24px;
-    border-radius: 7px;
-    background: update_area.pressed ? #e77920 : root.hovered ? Theme.accent : root.tint;
-
-    // Fills the pill (elements outside a layout default to 100% x 100% of
-    // the parent), so both alignments center the label.
-    Text {
-        text: root.label;
-        color: root.hovered ? #25160f : root.text_color;
-        font-size: 12px;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-    update_area := TouchArea {
-        enabled: root.status == GameStatus.needs_update;
-        mouse-cursor: pointer;
-        accessible-role: button;
-        accessible-label: "Обновить в Steam";
-        accessible-action-default => { if self.enabled { root.update_requested(); } }
-        clicked => { root.update_requested(); }
-    }
-}
-
-// Visible rows only. The color stays stable across searches and rescans.
-component GameTile inherits Rectangle {
-    in property <GameEntry> game;
-    private property <int> tone: mod(floor(root.game.app_id / 10), 5);
-    private property <color> tint: root.tone == 0 ? #ff9861 : root.tone == 1 ? #82bfff
-        : root.tone == 2 ? #65dfc2 : root.tone == 3 ? #bf9bff : #ff89a1;
-    width: 40px;
-    height: 40px;
-    border-radius: 10px;
-    background: @linear-gradient(145deg, root.tint.with-alpha(0.30), root.tint.with-alpha(0.06));
-    border-width: 1px;
-    border-color: root.tint.with-alpha(0.18);
-    Text {
-        text: root.game.initials;
-        color: root.tint;
-        font-weight: 700;
-        font-size: 15px;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-}
-
-component GameRow inherits Rectangle {
-    in property <GameEntry> game;
-    callback launch_requested(int);
-    callback update_requested(int);
-    private property <bool> launch_hover: touch_area.has-hover && !badge.hovered;
-    height: 68px;
-    accessible-role: button;
-    accessible-label: "Запустить " + root.game.name;
-    accessible-action-default => { root.launch_requested(root.game.app_id); }
-
-    Rectangle {
-        height: parent.height - 6px;
-        border-radius: 11px;
-        background: touch_area.pressed ? #303341 : root.launch_hover ? #252936 : Theme.panel;
-        animate background { duration: 100ms; }
-
-        // Only the active update badge intercepts input above the row.
-        touch_area := TouchArea {
-            mouse-cursor: pointer;
-            clicked => { root.launch_requested(root.game.app_id); }
-        }
-        HorizontalLayout {
-            cross-axis-alignment: center;
-            padding-left: 14px;
-            padding-right: 20px;
-            spacing: 16px;
-            GameTile { game: root.game; }
-            VerticalLayout {
-                alignment: center;
-                spacing: 3px;
-                horizontal-stretch: 1;
-                Text {
-                    text: root.game.name;
-                    overflow: elide;
-                    color: Theme.text;
-                    font-weight: 600;
-                    font-size: 15px;
-                }
-                Text {
-                    text: root.game.size_text;
-                    color: Theme.muted;
-                    font-size: 12px;
-                }
-            }
-            badge := StatusBadge {
-                status: root.game.status;
-                update_requested => { root.update_requested(root.game.app_id); }
-            }
-            Rectangle {
-                width: 32px;
-                height: 32px;
-                border-radius: 9px;
-                background: root.launch_hover ? Theme.accent : #292d3a;
-                Image {
-                    width: 15px;
-                    height: 15px;
-                    source: @image-url("icons/play.svg");
-                    colorize: root.launch_hover ? #25160f : Theme.text;
-                }
-            }
-        }
-    }
-}
-
-component Spotlight inherits Rectangle {
-    in property <GameEntry> game;
-    in property <bool> recent;
-    callback launch_requested(int);
-    callback update_requested(int);
-    height: min(200px, max(152px, self.width * 0.18));
-    border-radius: 16px;
-    clip: true;
-    background: #1b1e2a;
-    Image {
-        x: parent.width - self.width;
-        width: parent.height * 3.6;
-        height: parent.height;
-        source: @image-url("horizon.svg");
-    }
-    VerticalLayout {
-        x: 0px;
-        width: parent.width * 0.56;
-        padding-left: 28px;
-        alignment: center;
-        spacing: 10px;
-        Text {
-            text: root.recent ? "ПОСЛЕДНЯЯ ИГРА" : "БЫСТРЫЙ ЗАПУСК";
-            color: #ffac7e;
-            letter-spacing: 1.5px;
-            font-weight: 700;
-            font-size: 11px;
-        }
-        Text {
-            text: root.game.name;
-            color: Theme.text;
-            font-weight: 700;
-            font-size: root.width < 900px ? 26px : 32px;
-            overflow: elide;
-        }
-        HorizontalLayout {
-            alignment: start;
-            cross-axis-alignment: center;
-            spacing: 14px;
-            padding-top: 5px;
-            Action {
-                width: 120px;
-                primary: true;
-                label: "Играть";
-                icon: @image-url("icons/play.svg");
-                clicked => { root.launch_requested(root.game.app_id); }
-            }
-            StatusBadge {
-                status: root.game.status;
-                update_requested => { root.update_requested(root.game.app_id); }
-            }
-        }
-    }
-}
-
-// Downloads are managed by Steam. Progress changes on refresh only.
+// Steam owns the queue. An active page can rescan a known download job.
 component DownloadRow inherits Rectangle {
     in property <GameEntry> game;
-    height: 96px;
+    callback open;
+    private property <bool> waiting: root.game.status == GameStatus.needs-update;
+    height: root.waiting ? 82px : 96px;
     Rectangle {
         height: parent.height - 8px;
         border-radius: 12px;
@@ -241,7 +28,7 @@ component DownloadRow inherits Rectangle {
             spacing: 10px;
             HorizontalLayout {
                 spacing: 14px;
-                GameTile { game: root.game; }
+                Cover { game: root.game; width: 88px; height: 40px; border-radius: 7px; }
                 VerticalLayout {
                     alignment: center;
                     spacing: 2px;
@@ -254,12 +41,17 @@ component DownloadRow inherits Rectangle {
                         font-weight: 600;
                     }
                     Text {
-                        text: "ID \{root.game.app_id}   ·   \{root.game.size_text}";
+                        text: root.waiting ? "Ожидает обновления" : root.game.size_text;
                         color: Theme.muted;
                         font-size: 12px;
                     }
                 }
-                Text {
+                if root.waiting : Action {
+                    label: "Открыть в Steam";
+                    icon: @image-url("icons/external.svg");
+                    clicked => { root.open(); }
+                }
+                if !root.waiting : Text {
                     text: "\{root.game.progress}%";
                     color: Theme.accent;
                     font-size: 18px;
@@ -267,15 +59,15 @@ component DownloadRow inherits Rectangle {
                     vertical-alignment: center;
                 }
             }
-            Rectangle {
+            if !root.waiting : Rectangle {
                 height: 5px;
                 border-radius: 3px;
-                background: #363a49;
+                background: Theme.line;
                 Rectangle {
                     x: 0px;
                     width: parent.width * root.game.progress / 100;
                     border-radius: 3px;
-                    background: @linear-gradient(90deg, #fc7051, #ffae67);
+                    background: Theme.accent;
                 }
             }
         }
@@ -335,279 +127,521 @@ export component AppWindow inherits Window {
     title: "RustSteam";
     min-width: 780px;
     min-height: 360px;
-    preferred-width: 1060px;
-    preferred-height: 690px;
+    preferred-width: 1220px;
+    preferred-height: 790px;
     background: Theme.canvas;
     default-font-family: "Segoe UI";
-    in property <GameEntry> featured_game;
-    in property <bool> has_recent;
+    default-font-size: 14px;
+    forward-focus: shortcuts;
 
-    in-out property <Section> active_section: Section.library;
-    in-out property <string> search_text;
+    in-out property <Section> active-section: Section.library;
+    in-out property <Scope> scope;
+    in-out property <Filter> filter;
+    in-out property <string> search-text;
+    in-out property <string> collection-name;
+    in property <[Collection]> collections;
+    in property <int> favorites-count;
+    in property <int> hidden-count;
+    in property <bool> editable;
+    in-out property <int> accent-index <=> Theme.accent-index;
+    in-out property <int> palette-index <=> Theme.palette-index;
+    in-out property <int> layout-mode;
+    in-out property <int> sort-mode;
+    in-out property <bool> show-art: true;
+    in-out property <bool> show-hero: true;
 
-    in-out property <bool> library_busy;
-    in property <int> pending_updates: -1;
-    in-out property <bool> downloads_busy;
-    in property <string> friends_hint: "Открываем чат Steam…";
-    in-out property <bool> friends_open;
-    private property <bool> friends_expanded;
-    // Keep the native view at its final width while it slides in. Windows
-    // clips the part outside the client area without reflowing Steam Chat.
-    out property <ChatBounds> chat_bounds: {
+    in property <[GameEntry]> game-entries;
+    in property <[GameEntry]> featured-games;
+    in-out property <int> featured-index;
+    out property <GameEntry> featured-game: root.featured-games[root.featured-index];
+    in property <bool> library-busy;
+    in property <int> pending-updates: -1;
+    in property <bool> downloads-busy;
+    in property <[GameEntry]> download-entries;
+    in property <string> remaining-text;
+    in property <int> active-downloads;
+    Timer {
+        interval: 10s;
+        running: root.downloads && !root.minimized && !root.busy && !root.friends-open
+            && root.active-downloads > 0;
+        triggered => { root.downloads-refresh-requested(); }
+    }
+    in property <string> downloads-hint: "Проверяем загрузки…";
+    in property <string> library-hint: "Проверяем библиотеки…";
+    in property <[StorageGroup]> storage-groups;
+    in property <string> storage-total;
+    in-out property <string> status-hint;
+    in property <string> profile-error;
+    in property <string> steam-root-text: "Определение пути Steam…";
+    in-out property <string> steam-path-text;
+    in-out property <string> games-path-text;
+    in property <string> games-root-text: "Поиск по библиотекам Steam";
+    in property <bool> settings-busy: true;
+    in property <string> settings-hint;
+    in-out property <bool> details-open;
+    in-out property <string> note-text;
+    in property <GameEntry> selected-game;
+    in-out property <bool> collection-editor;
+    in-out property <string> collection-error;
+    private property <bool> remove-collection;
+
+    in property <string> friends-hint: "Открываем чат Steam…";
+    in-out property <bool> friends-open;
+    private property <bool> friends-expanded;
+    out property <ChatBounds> chat-bounds: {
         left: round(drawer.x / 1phx),
-        top: round((header.height + toolbar.height) / 1phx),
+        top: round(toolbar.height / 1phx),
         width: round(root.width / 1phx) - round((root.width - drawer.width) / 1phx),
-        height: round(root.height / 1phx) - round((header.height + toolbar.height) / 1phx),
+        height: round(root.height / 1phx) - round(toolbar.height / 1phx),
     };
-    callback chat_requested();
-    callback chat_resized();
-    changed friends_open => {
-        if root.friends_open {
-            drawer_keys.focus();
-        }
-        root.chat_requested();
+    callback chat-requested;
+    callback chat-resized;
+    callback nav-clicked(Section);
+    callback rebuild;
+    callback edit(Edit, int, string);
+    callback details(int);
+    callback surprise;
+    callback open-folder(int);
+    callback cover-folder;
+    callback refresh-art;
+    callback game-clicked(int);
+    callback update-clicked(int);
+    callback update-all-clicked;
+    callback downloads-refresh-requested;
+    callback path-requested(PathSetting, string, bool);
+
+    changed details-open => { shortcuts.focus(); }
+    changed friends-open => {
+        if root.friends-open { drawer-keys.focus(); }
+        else { shortcuts.focus(); }
+        root.chat-requested();
     }
-    changed chat_bounds => {
-        if root.friends_open { root.chat_resized(); }
-    }
-
-    // Game list of the Library section, refreshed by the app logic.
-    in-out property <[GameEntry]> game_entries: [];
-    // Message shown instead of the list while it is empty (scanning, no
-    // games installed, or a discovery error).
-    in-out property <string> library_hint: "Сканирование библиотек…";
-    // Transient message below the list (e.g. a launch error); empty hides it.
-    in-out property <string> status_hint: "";
-    // Downloads list of the Downloads section, refreshed by the app logic.
-    in-out property <[GameEntry]> download_entries: [];
-    // Message shown instead of the list while there are no downloads yet
-    // (scanning, nothing downloading, or a discovery error).
-    in-out property <string> downloads_hint: "Сканирование загрузок…";
-    // Settings section: the Steam root currently in use (auto-detected or
-    // from the override), refreshed by the app logic.
-    in-out property <string> steam_root_text: "Определение пути Steam…";
-    // Settings section: editable field with the Steam path override; empty
-    // means "detect automatically".
-    in-out property <string> steam_path_text;
-    in-out property <string> games_path_text;
-    in property <string> games_root_text: "Поиск по библиотекам Steam";
-    in property <bool> settings_busy;
-    // Settings section: transient message (validation or save results);
-    // empty hides it.
-    in-out property <string> settings_hint: "";
-
-    callback nav_clicked(Section);
-    // Fired on every edit of the search field; the app logic re-filters the
-    // game list in response.
-    callback search_changed(string);
-    // Fired when a game row is clicked; carries the app id to launch.
-    callback game_clicked(int);
-    callback update_clicked(int);
-    callback update_all_clicked();
-    // Fired by the downloads toolbar button; the app logic rescans.
-    callback downloads_refresh_requested;
-    // The last argument distinguishes an explicit reset from empty input.
-    callback path_requested(PathSetting, string, bool);
-
-    // Steam may have finished updating games while the window was minimized.
+    changed chat-bounds => { if root.friends-open { root.chat-resized(); } }
     changed minimized => {
-        if !root.minimized && (root.library || root.downloads) {
-            root.nav_clicked(root.active_section);
-        }
+        if !root.minimized && root.active-section != Section.settings { root.nav-clicked(root.active-section); }
+    }
+    changed status-hint => { if root.status-hint != "" { toast-timeout.restart(); } }
+    toast-timeout := Timer { interval: 4500ms; running: false; triggered => { root.status-hint = ""; self.stop(); } }
+    private property <bool> library: root.active-section == Section.library;
+    private property <bool> downloads: root.active-section == Section.downloads;
+    private property <bool> busy: root.settings-busy || (root.downloads ? root.downloads-busy : root.library-busy);
+    private property <length> side-width: root.width < 950px ? 174px : 210px;
+    private property <length> margin: root.width < 950px ? 14px : 26px;
+    private property <string> page-title: root.downloads ? "Загрузки" : root.active-section == Section.storage ? "Хранилище"
+        : root.active-section == Section.settings ? "Настройки" : root.scope == Scope.favorites ? "Избранное"
+        : root.scope == Scope.hidden ? "Скрытые" : root.scope == Scope.collection ? root.collection-name : "Библиотека";
+    function browse(scope: Scope, name: string) {
+        root.scope = scope;
+        root.collection-name = name;
+        root.filter = Filter.all;
+        root.search-text = "";
+        root.featured-index = 0;
+        if !root.library { root.nav-clicked(Section.library); }
+        root.rebuild();
+    }
+    function collection-dialog(remove: bool) {
+        root.remove-collection = remove;
+        root.collection-error = "";
+        root.collection-editor = true;
     }
 
-    private property <length> page_width: min(1200px, root.width - 48px);
-    private property <bool> library: root.active_section == Section.library;
-    private property <bool> downloads: root.active_section == Section.downloads;
-    private property <bool> busy: root.settings_busy || (root.library ? root.library_busy : root.downloads_busy);
-
-    // Keep navigation and the page toolbar outside the scrolling content.
-    header := Rectangle {
-        y: 0px;
-        height: 66px;
-        background: #161820;
-        Rectangle {
-            height: 1px;
-            y: parent.height - self.height;
-            background: Theme.line;
+    shortcuts := FocusScope {
+        capture-key-pressed(ev) => {
+            if ev.text == Key.Escape {
+                if root.collection-editor { root.collection-editor = false; }
+                else if root.details-open { root.details-open = false; }
+                else if root.friends-open { root.friends-open = false; }
+                else if root.library && root.search-text != "" { root.search-text = ""; root.rebuild(); }
+                else { return reject; }
+                shortcuts.focus();
+                return accept;
+            }
+            if root.friends-open || root.details-open || root.collection-editor { return reject; }
+            if ev.modifiers.control && (ev.text == "f" || ev.text == "F" || ev.text == "а" || ev.text == "А") {
+                if !root.library { root.browse(Scope.all, ""); }
+                search.focus();
+                search.select-all();
+                return accept;
+            }
+            if search.has-focus && root.library && ev.modifiers.control && ev.text == Key.Return
+                && root.search-text != "" && root.game-entries.length == 1 {
+                root.game-clicked(root.game-entries[0].app-id);
+                shortcuts.focus();
+                return accept;
+            }
+            if ev.text == Key.F5 && !root.busy && root.active-section != Section.settings {
+                if root.library { root.refresh-art(); }
+                root.nav-clicked(root.active-section);
+                return accept;
+            }
+            return reject;
         }
-        HorizontalLayout {
-            x: 12px;
-            width: root.width - 36px;
-            cross-axis-alignment: center;
-            spacing: 6px;
-            Image {
-                source: @image-url("ruststeam-64.png");
-                width: 36px;
-                height: 36px;
-                image-fit: contain;
-            }
-            HorizontalLayout {
-                horizontal-stretch: 0;
-                padding-right: root.width < 900px ? 12px : 32px;
-                Text {
-                    text: "Rust";
-                    color: Theme.text;
-                    font-size: 20px;
-                    font-weight: 800;
-                    vertical-alignment: center;
+        sidebar := Rectangle {
+            x: 0px;
+            width: root.side-width;
+            background: Theme.sidebar;
+            Rectangle { width: 1px; x: parent.width - 1px; background: Theme.line; }
+            VerticalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-bottom: 12px;
+                spacing: 4px;
+                HorizontalLayout {
+                    height: root.height < 500px ? 54px : 76px;
+                    alignment: start;
+                    padding-left: 5px;
+                    cross-axis-alignment: center;
+                    Image { width: 35px; height: 35px; source: @image-url("ruststeam-64.png"); }
+                    Rectangle { width: 5px; }
+                    Text { text: "Rust"; font-size: 20px; font-weight: 800; color: Theme.text; }
+                    Text { text: "Steam"; font-size: 20px; font-weight: 800; color: Theme.accent; }
                 }
-                Text {
-                    text: "Steam";
-                    color: Theme.accent;
-                    font-size: 20px;
-                    font-weight: 800;
-                    vertical-alignment: center;
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        width: parent.width;
+                        alignment: start;
+                        spacing: 4px;
+                        NavItem {
+                            label: "Библиотека";
+                            icon: @image-url("icons/library.svg");
+                            active: root.library && root.scope == Scope.all;
+                            clicked => {
+                                if root.library && !root.busy { root.nav-clicked(Section.library); }
+                                root.browse(Scope.all, "");
+                            }
+                        }
+                        NavItem {
+                            label: "Избранное";
+                            icon: @image-url("icons/star.svg");
+                            active: root.library && root.scope == Scope.favorites;
+                            count: root.favorites-count;
+                            clicked => { root.browse(Scope.favorites, ""); }
+                        }
+                        NavItem {
+                            label: "Загрузки";
+                            icon: @image-url("icons/download.svg");
+                            active: root.downloads;
+                            count: root.pending-updates;
+                            clicked => { root.nav-clicked(Section.downloads); }
+                        }
+                        NavItem {
+                            label: "Хранилище";
+                            icon: @image-url("icons/storage.svg");
+                            active: root.active-section == Section.storage;
+                            clicked => { root.nav-clicked(Section.storage); }
+                        }
+                        if root.hidden-count > 0 || root.scope == Scope.hidden : NavItem {
+                            label: "Скрытые";
+                            icon: @image-url("icons/hidden.svg");
+                            active: root.library && root.scope == Scope.hidden;
+                            count: root.hidden-count;
+                            clicked => { root.browse(Scope.hidden, ""); }
+                        }
+                        Rectangle { height: 16px; }
+                        Rectangle { height: 1px; background: Theme.line; }
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            height: 44px;
+                            cross-axis-alignment: center;
+                            Text {
+                                text: "КОЛЛЕКЦИИ";
+                                color: Theme.muted;
+                                font-size: 11px;
+                                font-weight: 650;
+                                letter-spacing: 1px;
+                                horizontal-stretch: 1;
+                            }
+                            Action {
+                                square: true; tab: true;
+                                description: "Создать коллекцию";
+                                icon: @image-url("icons/plus.svg");
+                                enabled: root.editable;
+                                clicked => { root.collection-dialog(false); }
+                            }
+                        }
+                        if root.collections.length == 0 : NavItem {
+                            label: "Создать";
+                            icon: @image-url("icons/folder.svg");
+                            clicked => { if root.editable { root.collection-dialog(false); } }
+                        }
+                        for collection in root.collections : NavItem {
+                            label: collection.name;
+                            count: collection.count;
+                            icon: @image-url("icons/folder.svg");
+                            active: root.library && root.scope == Scope.collection && root.collection-name == collection.name;
+                            clicked => { root.browse(Scope.collection, collection.name); }
+                        }
+                    }
                 }
-            }
-            Action {
-                label: "Библиотека";
-                icon: @image-url("icons/library.svg");
-                tab: true;
-                active: root.library;
-                clicked => { root.friends_open = false; root.nav_clicked(Section.library); }
-            }
-            Action {
-                label: "Загрузки";
-                icon: @image-url("icons/download.svg");
-                tab: true;
-                active: root.downloads;
-                clicked => { root.friends_open = false; root.nav_clicked(Section.downloads); }
-            }
-            Action {
-                label: "Настройки";
-                icon: @image-url("icons/settings.svg");
-                tab: true;
-                active: root.active_section == Section.settings;
-                clicked => { root.friends_open = false; root.nav_clicked(Section.settings); }
-            }
-            Rectangle { horizontal-stretch: 1; }
-            Action {
-                label: "Друзья";
-                icon: @image-url("icons/friends.svg");
-                active: root.friends_open;
-                clicked => { root.friends_open = !root.friends_open; }
+                Rectangle { height: 1px; background: Theme.line; }
+                NavItem {
+                    label: "Друзья";
+                    icon: @image-url("icons/friends.svg");
+                    active: root.friends-open;
+                    clicked => { root.friends-open = true; }
+                }
+                NavItem {
+                    label: "Настройки";
+                    icon: @image-url("icons/settings.svg");
+                    active: root.active-section == Section.settings;
+                    clicked => { root.nav-clicked(Section.settings); }
+                }
             }
         }
-    }
-
-    Rectangle {
-        y: header.height;
-        height: root.height - header.height;
-        clip: true;
-        VerticalLayout {
-            width: root.page_width;
-            padding-top: root.height < 500px ? 12px : 22px;
+        main := VerticalLayout {
+            x: root.side-width + root.margin;
+            width: root.width - root.side-width - root.margin * 2;
             padding-bottom: 12px;
-            spacing: 14px;
-
-            if root.library && root.height >= 540px && root.search_text == "" && root.game_entries.length > 0 : Spotlight {
-                game: root.featured_game;
-                recent: root.has_recent;
-                launch_requested(id) => { root.game_clicked(id); }
-                update_requested(id) => { root.update_clicked(id); }
-            }
-
             HorizontalLayout {
-                height: 38px;
+                height: root.height < 500px ? 60px : 80px;
                 cross-axis-alignment: center;
-                spacing: 12px;
+                spacing: 9px;
                 Text {
-                    text: root.library ? "Мои игры" : root.downloads ? "Загрузки" : "Настройки";
-                    font-size: 23px;
-                    font-weight: 700;
+                    text: root.page-title;
                     color: Theme.text;
-                    vertical-alignment: center;
+                    font-size: root.width < 940px ? 22px : 26px;
+                    font-weight: 700;
+                    overflow: elide;
                 }
                 if root.library || root.downloads : Text {
-                    text: root.library ? root.game_entries.length : root.download_entries.length;
+                    text: root.library ? root.game-entries.length : root.download-entries.length;
                     color: Theme.muted;
                     font-size: 16px;
                     font-weight: 600;
-                    vertical-alignment: center;
+                }
+                if root.library && root.scope == Scope.collection : Action {
+                    square: true; tab: true; width: 30px;
+                    icon: @image-url("icons/trash.svg"); description: "Удалить коллекцию";
+                    clicked => { root.collection-dialog(true); }
                 }
                 Rectangle { horizontal-stretch: 1; }
-                if root.library : LineEdit {
-                    width: min(320px, root.width * 0.32);
-                    height: 36px;
-                    placeholder-text: "Поиск по названию";
-                    text <=> root.search_text;
-                    edited(txt) => { root.search_changed(txt); }
+                search-box := Rectangle {
+                    visible: root.library;
+                    width: root.library ? min(340px, main.width * 0.35) : 0px;
+                    height: 38px;
+                    border-radius: 10px;
+                    border-color: search.has-focus ? Theme.accent : Theme.line;
+                    border-width: 1px;
+                    background: Theme.panel;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 8px;
+                        cross-axis-alignment: center;
+                        spacing: 8px;
+                        Image { width: 17px; height: 17px; source: @image-url("icons/search.svg"); colorize: Theme.muted; }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            height: search-box.height;
+                            clip: true;
+                            if root.search-text == "" : Text { text: "Поиск игр"; x: 0px; font-size: 13px; color: Theme.muted; vertical-alignment: center; }
+                            search := TextInput {
+                                width: parent.width;
+                                height: parent.height;
+                                enabled: root.library;
+                                text <=> root.search-text;
+                                color: Theme.text;
+                                font-size: 13px;
+                                vertical-alignment: center;
+                                selection-background-color: Theme.accent;
+                                selection-foreground-color: #121317;
+                                accessible-label: "Поиск игр";
+                                edited => { root.rebuild(); }
+                                accepted => {
+                                    if root.game-entries.length > 0 && root.search-text != "" { root.details(root.game-entries[0].app-id); }
+                                }
+                            }
+                        }
+                        if root.search-text == "" && search-box.width > 185px : Text { text: "Ctrl+F"; font-size: 11px; color: Theme.muted; }
+                        if root.search-text != "" : Action {
+                            square: true; tab: true; width: 24px; height: 24px;
+                            icon: @image-url("icons/close.svg");
+                            description: "Очистить поиск";
+                            clicked => { root.search-text = ""; root.rebuild(); search.focus(); }
+                        }
+                    }
                 }
-                if root.library || root.downloads : Action {
-                    width: root.library ? 226px : 134px;
-                    green: root.library;
+                if root.library : Action {
+                    width: 38px; height: 38px; square: true;
+                    icon: @image-url("icons/dice.svg");
+                    description: "Случайная игра";
+                    enabled: root.game-entries.length > 0;
+                    clicked => { root.surprise(); }
+                }
+                if root.downloads : Action {
+                    primary: true;
+                    label: root.pending-updates > 0 ? "К обновлениям в Steam (\{root.pending-updates})" : "Загрузки Steam";
+                    icon: @image-url("icons/external.svg");
+                    enabled: !root.busy && !root.library-busy;
+                    clicked => { root.update-all-clicked(); }
+                }
+                if root.active-section != Section.settings : Action {
+                    width: 38px; height: 38px; square: true;
                     icon: @image-url("icons/refresh.svg");
-                    label: root.busy ? "Проверка…" : !root.library ? "Обновить"
-                        : root.pending_updates < 0 ? "Загрузки Steam"
-                        : "Обновить все игры (\{root.pending_updates})";
+                    description: "Обновить данные (F5)";
                     enabled: !root.busy;
                     clicked => {
-                        if root.library { root.update_all_clicked(); }
-                        else { root.downloads_refresh_requested(); }
+                        if root.downloads { root.downloads-refresh-requested(); }
+                        else {
+                            if root.library { root.refresh-art(); }
+                            root.nav-clicked(root.active-section);
+                        }
                     }
                 }
             }
-
-            if root.library && root.game_entries.length > 0 : ListView {
-                for entry in root.game_entries : GameRow {
-                    game: entry;
-                    launch_requested(id) => { root.game_clicked(id); }
-                    update_requested(id) => { root.update_clicked(id); }
+            if root.profile-error != "" : Hint { text: root.profile-error; color: #ffa191; }
+            if root.library : LibraryPage {
+                games: root.game-entries;
+                featured: root.featured-game;
+                feature-count: root.featured-games.length;
+                feature-index <=> root.featured-index;
+                query: root.search-text;
+                hint: root.library-hint;
+                busy: root.busy;
+                editable: root.editable;
+                scope: root.scope;
+                filter <=> root.filter;
+                sort-mode <=> root.sort-mode;
+                layout-mode <=> root.layout-mode;
+                show-hero: root.show-hero;
+                rebuild => { root.rebuild(); }
+                preferences => { root.edit(Edit.preferences, 0, ""); }
+                clear => { root.filter = Filter.all; root.search-text = ""; root.rebuild(); }
+                launch(id) => { root.game-clicked(id); }
+                update(id) => { root.update-clicked(id); }
+                details(id) => { root.details(id); }
+                favorite(id) => { root.edit(Edit.favorite, id, ""); }
+                settings => { root.nav-clicked(Section.settings); }
+                open-library => { root.browse(Scope.all, ""); }
+            }
+            if root.active-section == Section.storage : StoragePage {
+                groups: root.storage-groups;
+                total: root.storage-total;
+                details(id) => { root.details(id); }
+            }
+            if root.downloads : VerticalLayout {
+                spacing: 14px;
+                if root.download-entries.length > 0 : HorizontalLayout {
+                    height: 28px;
+                    spacing: 16px;
+                    cross-axis-alignment: center;
+                    Hint { text: "Активные   " + root.active-downloads; }
+                    Hint { text: "Ожидают   " + (root.download-entries.length - root.active-downloads); }
+                    Rectangle { horizontal-stretch: 1; }
+                    if root.active-downloads > 0 : Text {
+                        text: "Осталось   " + root.remaining-text;
+                        font-size: 15px;
+                        font-weight: 600;
+                        color: Theme.accent;
+                    }
                 }
+                if root.download-entries.length > 0 : ListView {
+                    for entry in root.download-entries : DownloadRow {
+                        game: entry;
+                        open => { root.update-clicked(entry.app-id); }
+                    }
+                }
+                if root.download-entries.length == 0 : EmptyState {
+                    icon: @image-url("icons/download.svg");
+                    message: root.downloads-busy ? "Проверяем загрузки…" : root.downloads-hint;
+                }
+                Hint { text: root.active-downloads > 0
+                    ? "Прогресс из Steam обновляется каждые 10 секунд, пока открыт этот раздел."
+                    : "Очередью управляет Steam. Нажмите F5 для проверки обновлений."; }
             }
-            if root.library && root.game_entries.length == 0 : EmptyState {
-                icon: root.library_hint == "" ? @image-url("icons/search.svg") : @image-url("icons/library.svg");
-                message: root.library_busy ? "Сканирование библиотек…"
-                    : root.library_hint != "" ? root.library_hint : "Ничего не найдено. Проверьте название игры.";
-            }
-            if root.library && root.status_hint != "" : Hint {
-                text: root.status_hint;
-                color: Theme.accent;
-                horizontal-alignment: center;
-            }
-
-            if root.downloads && root.download_entries.length > 0 : ListView {
-                for entry in root.download_entries : DownloadRow { game: entry; }
-            }
-            if root.downloads && root.download_entries.length == 0 : EmptyState {
-                icon: @image-url("icons/download.svg");
-                message: root.downloads_busy ? "Проверка загрузок…" : root.downloads_hint;
-            }
-            if root.downloads : Hint {
-                text: "Загрузками управляет Steam. Нажмите «Обновить», чтобы проверить прогресс.";
-            }
-
-            if root.active_section == Section.settings && root.settings_hint != "" : Hint {
-                text: root.settings_hint;
+            if root.active-section == Section.settings && root.settings-hint != "" : Hint {
+                text: root.settings-hint;
                 color: Theme.accent;
             }
-            if root.active_section == Section.settings : ScrollView {
+            if root.active-section == Section.settings : ScrollView {
                 VerticalLayout {
-                    width: parent.width - 16px;
+                    width: parent.width - 12px;
                     alignment: start;
-                    spacing: 12px;
+                    spacing: 14px;
+                    Appearance {
+                        show-art <=> root.show-art;
+                        show-hero <=> root.show-hero;
+                        layout-mode <=> root.layout-mode;
+                        edited => { root.edit(Edit.preferences, 0, ""); }
+                        reset => { root.edit(Edit.reset, 0, ""); }
+                    }
                     PathEditor {
                         title: "Каталог Steam";
-                        current: root.steam_root_text;
+                        current: root.steam-root-text;
                         placeholder: "C:\\Program Files (x86)\\Steam";
                         description: "Укажите папку установки Steam. «Сбросить» вернёт автоматический поиск.";
-                        busy: root.settings_busy;
-                        path <=> root.steam_path_text;
-                        apply(txt) => { root.path_requested(PathSetting.steam, txt, false); }
-                        reset => { root.path_requested(PathSetting.steam, "", true); }
+                        busy: root.settings-busy;
+                        path <=> root.steam-path-text;
+                        apply(txt) => { root.path-requested(PathSetting.steam, txt, false); }
+                        reset => { root.path-requested(PathSetting.steam, "", true); }
                     }
                     PathEditor {
                         title: "Каталог игр Steam";
-                        current: root.games_root_text;
+                        current: root.games-root-text;
                         placeholder: "D:\\SteamLibrary\\steamapps\\common";
-                        description: "Укажите папку библиотеки, steamapps или steamapps\\common. Игры из других библиотек Steam останутся в списке.";
-                        busy: root.settings_busy;
-                        path <=> root.games_path_text;
-                        apply(txt) => { root.path_requested(PathSetting.games, txt, false); }
-                        reset => { root.path_requested(PathSetting.games, "", true); }
+                        description: "Можно указать библиотеку, steamapps или steamapps\\common. Остальные библиотеки останутся в списке.";
+                        busy: root.settings-busy;
+                        path <=> root.games-path-text;
+                        apply(txt) => { root.path-requested(PathSetting.games, txt, false); }
+                        reset => { root.path-requested(PathSetting.games, "", true); }
                     }
                 }
+            }
+        }
+        if root.details-open : Rectangle {
+            background: #040610b2;
+            TouchArea { clicked => { root.details-open = false; } scroll-event(event) => { accept } }
+            GameDetails {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                width: min(660px, root.width - 48px);
+                height: min(626px, root.height - 32px);
+                game: root.selected-game;
+                collections: root.collections;
+                editable: root.editable;
+                note <=> root.note-text;
+                edit(action, id, value) => { root.edit(action, id, value); }
+                launch => { root.game-clicked(root.selected-game.app-id); }
+                steam => { root.update-clicked(root.selected-game.app-id); }
+                folder => { root.open-folder(root.selected-game.app-id); }
+                cover-folder => { root.cover-folder(); }
+                refresh-art => {
+                    if root.show-art { root.refresh-art(); }
+                    else { root.status-hint = "Включите показ обложек в настройках."; }
+                }
+                new-collection => { root.collection-dialog(false); }
+                close => { root.details-open = false; }
+            }
+        }
+        if root.collection-editor : Rectangle {
+            background: #040610b2;
+            TouchArea { clicked => { root.collection-editor = false; } scroll-event(event) => { accept } }
+            CollectionDialog {
+                remove-name: root.remove-collection ? root.collection-name : "";
+                error: root.collection-error;
+                adding-game: root.details-open;
+                close => { root.collection-editor = false; }
+                confirm(name) => {
+                    if root.remove-collection {
+                        root.edit(Edit.delete, 0, root.collection-name);
+                        root.collection-editor = false;
+                    } else { root.edit(Edit.create, root.details-open ? root.selected-game.app-id : 0, name); }
+                }
+            }
+        }
+        if root.status-hint != "" : Rectangle {
+            width: min(500px, parent.width - 40px);
+            height: 48px;
+            y: parent.height - self.height - 18px;
+            background: Theme.raised;
+            border-radius: 12px;
+            border-color: Theme.line;
+            border-width: 1px;
+            HorizontalLayout {
+                padding-left: 14px; padding-right: 6px;
+                cross-axis-alignment: center;
+                Hint { horizontal-stretch: 1; text: root.status-hint; color: Theme.text; }
+                Action { square: true; tab: true; description: "Закрыть"; icon: @image-url("icons/close.svg"); clicked => { root.status-hint = ""; } }
             }
         }
 

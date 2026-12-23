@@ -1,10 +1,18 @@
 export global Theme {
-    out property <color> canvas: #101117;
-    out property <color> panel: #191b24;
-    out property <color> line: #2a2d39;
+    in-out property <int> accent-index;
+    in-out property <int> palette-index;
+    out property <color> canvas: palette-index == 1 ? #0b1421 : palette-index == 2 ? #060708 : #101116;
+    out property <color> sidebar: palette-index == 1 ? #101c2c : palette-index == 2 ? #0b0c0e : #15161d;
+    out property <color> panel: palette-index == 1 ? #142336 : palette-index == 2 ? #141518 : #1b1d26;
+    out property <color> raised: palette-index == 1 ? #20334b : palette-index == 2 ? #212326 : #242733;
+    out property <color> line: palette-index == 1 ? #283b51 : palette-index == 2 ? #2a2b30 : #30323e;
     out property <color> text: #f5f6fa;
-    out property <color> muted: #a4a9bd;
-    out property <color> accent: #ff9059;
+    out property <color> muted: #aaafc1;
+    out property <color> accent: swatch(accent-index);
+    public pure function swatch(i: int) -> color {
+        return i == 1 ? #82bfff : i == 2 ? #61e0b0 : i == 3 ? #be9bff
+            : i == 4 ? #ff8eac : i == 5 ? #fbd46f : #ff945c;
+    }
 }
 
 export component Action inherits Rectangle {
@@ -12,42 +20,50 @@ export component Action inherits Rectangle {
     in property <image> icon;
     in property <bool> primary;
     in property <bool> green;
+    in property <bool> glass;
+    in property <bool> square;
+    in property <string> description: root.label;
+    in property <color> icon-color: root.ink;
+    out property <bool> hovered: touch.has-hover;
     in property <bool> tab;
     in property <bool> active;
     in property <bool> enabled: true;
     callback clicked;
-    private property <color> ink: root.green ? #082619 : root.primary ? #25160f
+    private property <color> ink: root.green ? #082619 : root.primary ? #101218
         : root.active ? Theme.accent : root.tab && !touch.has-hover ? Theme.muted : Theme.text;
     height: 36px;
+    preferred-width: root.square ? self.height : inner.preferred-width;
     horizontal-stretch: 0;
     border-radius: 9px;
     border-width: 1px;
     border-color: keys.has-focus ? (root.green ? #c4fada : Theme.accent)
-        : root.tab || root.primary || root.green ? transparent : #373b49;
+        : root.tab || root.primary || root.green || root.glass ? transparent : Theme.line;
     background: root.green ? (touch.pressed ? #39b877 : touch.has-hover ? #81e7ac : #58d690)
-        : root.primary ? (touch.pressed ? #ed7744 : touch.has-hover ? #ffab7b : Theme.accent)
-        : touch.pressed ? #373a46 : root.active ? #ff90591b
-        : touch.has-hover ? #2b2e3b : root.tab ? transparent : #202330;
+        : root.primary ? (touch.pressed ? Theme.accent.darker(15%) : touch.has-hover ? Theme.accent.brighter(12%) : Theme.accent)
+        : touch.pressed ? Theme.line : root.active ? Theme.accent.with-alpha(0.13)
+        : root.glass ? (touch.has-hover ? #343440e0 : #0d101bb5)
+        : touch.has-hover ? Theme.raised : root.tab ? transparent : Theme.panel;
     animate background { duration: 100ms; }
     opacity: root.enabled ? 1 : 0.6;
     accessible-role: button;
     accessible-enabled: root.enabled;
-    accessible-label: root.label;
+    accessible-label: root.description;
+    Tooltip { text: @markdown("\{root.square ? root.description : ""}"); }
     accessible-action-default => { if root.enabled { root.clicked(); } }
 
-    HorizontalLayout {
+    inner := HorizontalLayout {
         alignment: center;
         cross-axis-alignment: center;
-        padding-left: 12px;
-        padding-right: 12px;
+        padding-left: root.square ? 0px : 12px;
+        padding-right: root.square ? 0px : 12px;
         spacing: 8px;
         if root.icon.width > 0 : Image {
             source: root.icon;
-            colorize: root.ink;
+            colorize: root.icon-color;
             width: 17px;
             height: 17px;
         }
-        Text {
+        if root.label != "" : Text {
             text: root.label;
             color: root.ink;
             font-size: 13px;
@@ -94,7 +110,7 @@ export component EmptyState inherits Rectangle {
             height: 48px;
             width: 48px;
             cross-axis-self-alignment: center;
-            background: #ff905918;
+            background: Theme.accent.with-alpha(0.10);
             border-radius: 14px;
             Image {
                 width: 23px;
@@ -106,6 +122,90 @@ export component EmptyState inherits Rectangle {
         Hint {
             text: root.message;
             horizontal-alignment: center;
+        }
+    }
+}
+
+export component NavItem inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> active;
+    in property <int> count: -1;
+    callback clicked;
+    height: 40px;
+    border-radius: 9px;
+    property <color> ink: root.active ? Theme.accent : hit.has-hover ? Theme.text : Theme.muted;
+    background: root.active ? Theme.accent.with-alpha(0.12) : hit.has-hover ? Theme.raised : transparent;
+    border-width: 1px;
+    border-color: keys.has-focus ? Theme.accent : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        spacing: 10px;
+        cross-axis-alignment: center;
+        Image { width: 18px; height: 18px; source: root.icon; colorize: root.ink; }
+        Text {
+            text: root.label;
+            color: root.ink;
+            font-size: 14px;
+            font-weight: root.active ? 650 : 500;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if root.count > 0 : Text {
+            text: root.count;
+            font-size: 12px;
+            color: root.ink;
+        }
+    }
+    hit := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    keys := FocusScope {
+        width: 0px;
+        key-pressed(ev) => {
+            if ev.text == Key.Return || ev.text == Key.Space { root.clicked(); return accept; }
+            return reject;
+        }
+    }
+}
+
+export component Toggle inherits Rectangle {
+    in property <string> label;
+    in property <bool> checked;
+    callback toggled;
+    height: 34px;
+    accessible-role: checkbox;
+    accessible-checked: root.checked;
+    accessible-label: root.label;
+    accessible-action-default => { root.toggled(); }
+    HorizontalLayout {
+        cross-axis-alignment: center;
+        Text { text: root.label; color: Theme.text; font-size: 14px; horizontal-stretch: 1; }
+        Rectangle {
+            width: 40px;
+            height: 22px;
+            border-radius: 11px;
+            background: root.checked ? Theme.accent : Theme.line;
+            border-width: 1px;
+            border-color: keys.has-focus || hit.has-hover ? Theme.text : transparent;
+            Rectangle {
+                x: root.checked ? 21px : 3px;
+                width: 16px;
+                height: 16px;
+                border-radius: 8px;
+                background: root.checked ? #101218 : Theme.muted;
+                animate x { duration: 110ms; easing: ease-out; }
+            }
+        }
+    }
+    hit := TouchArea { mouse-cursor: pointer; clicked => { root.toggled(); } }
+    keys := FocusScope {
+        width: 0px;
+        key-pressed(ev) => {
+            if ev.text == Key.Return || ev.text == Key.Space { root.toggled(); return accept; }
+            return reject;
         }
     }
 }

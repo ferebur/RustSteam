@@ -7,14 +7,23 @@
 //! filtering and display formatting are thin presentation logic here; all
 //! Steam-specific logic lives in the `ruststeam` library crate.
 
+mod catalog;
+mod covers;
+#[cfg(test)]
+mod headless;
+mod personal;
+mod storage;
+
+use catalog::Catalog;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use ruststeam::profile::Profile;
 use ruststeam::settings::Settings;
 use ruststeam::steam::discovery::{discover_for_settings, games_library_root, DiscoveryError};
-use ruststeam::steam::downloads::{scan_active_downloads, ActiveDownload};
+use ruststeam::steam::downloads::{scan_download_queue, ActiveDownload, DownloadQueue};
 use ruststeam::steam::launch::{launch, open_downloads, open_game_details, CHAT_MODE};
-use ruststeam::steam::manifest::{most_recent_game, scan_installed_games, InstalledGame};
+use ruststeam::steam::manifest::{scan_installed_games, InstalledGame};
 use ruststeam::steam::processes::running_app_id;
 use ruststeam::steam::status::{game_status, pending_updates, GameStatus as CoreGameStatus};
 
@@ -26,6 +35,15 @@ const BYTES_PER_MB: u64 = 1_048_576;
 /// Builds the application, wires UI logic and runs the event loop.
 pub fn run() -> Result<(), slint::PlatformError> {
     let backend = slint::BackendSelector::new().backend_name("winit".into());
+    // Keep idle memory low. Preserve explicit Slint renderer overrides and
+    // allow a GPU opt-in on machines where software scrolling is too costly.
+    let backend = if std::env::args_os().skip(1).any(|arg| arg == "--gpu") {
+        backend.renderer_name("femtovg".into())
+    } else if std::env::var_os("SLINT_BACKEND").is_none() {
+        backend.renderer_name("software".into())
+    } else {
+        backend
+    };
     #[cfg(windows)]
     let backend = backend.with_winit_window_attributes_hook(|attributes| {
         use slint::winit_030::winit::platform::windows::{
@@ -52,60 +70,15 @@ pub fn run() -> Result<(), slint::PlatformError> {
     let app = AppWindow::new()?;
     crate::chat::wire(&app);
 
-    // Clicking a game row launches it through the steam:// protocol. The
-    // outcome is fire-and-forget; a failure is shown as a status hint.
-    {
-        let app_weak = app.as_weak();
-        app.on_game_clicked(move |app_id| {
-            let Some(app) = app_weak.upgrade() else {
-                return;
-            };
-            // Steam app ids are positive u32 values; the UI carries an i32.
-            let outcome = u32::try_from(app_id)
-                .map_err(|_| "Некорректный идентификатор игры.".to_string())
-                .and_then(|id| launch(id).map_err(|err| err.to_string()));
-            if let Err(message) = outcome {
-                ruststeam::log::log_error(&message);
-                app.set_status_hint(message.into());
-            } else {
-                app.set_status_hint(Default::default());
-            }
-        });
-    }
-
-    {
-        let weak = app.as_weak();
-        app.on_update_clicked(move |app_id| {
-            let Some(app) = weak.upgrade() else { return };
-            let handle = weak.clone();
-            if let Err(err) = std::thread::Builder::new().spawn(move || {
-                let result = u32::try_from(app_id)
-                    .map_err(|_| "Некорректный идентификатор игры.".to_string())
-                    .and_then(|id| open_game_details(id).map_err(|err| err.to_string()));
-                let hint = match result {
-                    Ok(()) => "Нажмите «Обновить» на странице игры в Steam.".to_string(),
-                    Err(message) => message,
-                };
-                if let Err(err) = slint::invoke_from_event_loop(move || {
-                    if let Some(app) = handle.upgrade() {
-                        app.set_status_hint(hint.into());
-                    }
-                }) {
-                    ruststeam::log::log_error(&err.to_string());
-                }
-            }) {
-                app.set_status_hint(format!("Не удалось открыть Steam: {err}").into());
-            }
-        });
-    }
-
     let settings = Arc::new(Mutex::new(Settings::default()));
-
-    // The full, unfiltered game list with the status badges baked in, shared
-    // between the search callback and the scan-result handler. A Mutex
-    // (instead of a RefCell) because the scan thread hands its result over
-    // through the event loop.
-    let all_games: Arc<Mutex<Vec<GameEntry>>> = Arc::new(Mutex::new(Vec::new()));
+    let all_games = SharedLibrary::default();
+    let writer = personal::wire(
+        &app,
+        &all_games,
+        settings_file_path().with_file_name("profile.txt"),
+    )?;
+    covers::wire(&app)?;
+    wire_commands(&app, &all_games);
 
     // Re-selecting a tab also requests a fresh snapshot, without idle polling.
     {
@@ -121,7 +94,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 return;
             }
             match section {
-                Section::Library if !app.get_library_busy() => {
+                Section::Library | Section::Storage if !app.get_library_busy() => {
                     refresh_library(&app_weak, &all_games, &settings, LibraryAction::Refresh);
                 }
                 Section::Downloads => refresh_downloads(&app, &settings),
@@ -138,17 +111,6 @@ pub fn run() -> Result<(), slint::PlatformError> {
             let Some(app) = weak.upgrade() else { return };
             if !app.get_library_busy() && !app.get_settings_busy() {
                 refresh_library(&weak, &all_games, &settings, LibraryAction::OpenDownloads);
-            }
-        });
-    }
-
-    // Search only matches game titles.
-    {
-        let app_weak = app.as_weak();
-        let all_games = Arc::clone(&all_games);
-        app.on_search_changed(move |text| {
-            if let Some(app) = app_weak.upgrade() {
-                show_filtered_games(&app, &all_games, &text);
             }
         });
     }
@@ -182,13 +144,105 @@ pub fn run() -> Result<(), slint::PlatformError> {
     }
 
     sync_settings(&app, &all_games, &settings, None);
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == CHAT_MODE)
-    {
+    if std::env::args_os().skip(1).any(|arg| arg == CHAT_MODE) {
         app.set_friends_open(true);
     }
-    app.run()
+    let result = app.run();
+    writer.finish();
+    result
+}
+
+type SharedLibrary = Arc<Mutex<Catalog>>;
+
+fn wire_commands(app: &AppWindow, library: &SharedLibrary) {
+    let weak = app.as_weak();
+    let shared = library.clone();
+    app.on_refresh_art(move || {
+        if let Some(app) = weak.upgrade() {
+            personal::reset_art(&app, &lock_games(&shared));
+        }
+    });
+    let weak = app.as_weak();
+    app.on_cover_folder(move || {
+        if let Some(app) = weak.upgrade() {
+            dispatch(&app, || {
+                let folder = settings_file_path().with_file_name("covers");
+                std::fs::create_dir_all(&folder)
+                    .map_err(|e| format!("Не удалось создать папку обложек: {e}"))?;
+                open_directory(&folder)
+            });
+        }
+    });
+    let weak = app.as_weak();
+    app.on_game_clicked(move |id| {
+        if let Some(app) = weak.upgrade() {
+            dispatch(&app, move || {
+                launch(id as u32).map_err(|e| e.to_string())?;
+                Ok("Запрос на запуск передан в Steam.")
+            });
+        }
+    });
+    let weak = app.as_weak();
+    app.on_update_clicked(move |id| {
+        if let Some(app) = weak.upgrade() {
+            dispatch(&app, move || {
+                open_game_details(id as u32).map_err(|e| e.to_string())?;
+                Ok("Страница игры открывается в Steam.")
+            });
+        }
+    });
+    let weak = app.as_weak();
+    let shared = library.clone();
+    app.on_open_folder(move |id| {
+        let Some(app) = weak.upgrade() else { return };
+        let Some(game) = lock_games(&shared).game(id as u32).cloned() else {
+            return;
+        };
+        dispatch(&app, move || {
+            let path =
+                installation_folder(&game).map_err(|_| "Папка игры недоступна.".to_string())?;
+            open_directory(&path)
+        });
+    });
+}
+
+fn open_directory(path: &std::path::Path) -> Result<&'static str, String> {
+    std::process::Command::new("explorer.exe")
+        .arg(path)
+        .spawn()
+        .map_err(|e| format!("Не удалось открыть папку: {e}"))?;
+    Ok("")
+}
+
+fn installation_folder(game: &InstalledGame) -> std::io::Result<PathBuf> {
+    let common = game.library.join("steamapps").join("common");
+    let dir = std::path::Path::new(&game.install_dir);
+    if dir.components().count() != 1 || dir.file_name().is_none() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    let path = common.join(dir);
+    let common = common.canonicalize()?;
+    let resolved = path.canonicalize()?;
+    if !resolved.starts_with(&common) || resolved == common || !resolved.is_dir() {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    }
+    Ok(path)
+}
+
+fn dispatch(
+    app: &AppWindow,
+    action: impl FnOnce() -> Result<&'static str, String> + Send + 'static,
+) {
+    let weak = app.as_weak();
+    if let Err(err) = std::thread::Builder::new().spawn(move || {
+        let message = action().map(String::from).unwrap_or_else(|message| {
+            ruststeam::log::log_error(&message);
+            message
+        });
+        let _ = weak.upgrade_in_event_loop(move |app| app.set_status_hint(message.into()));
+    }) {
+        app.set_status_hint(format!("Не удалось выполнить действие: {err}").into());
+    }
 }
 
 type SharedSettings = Arc<Mutex<Settings>>;
@@ -196,7 +250,7 @@ type SharedSettings = Arc<Mutex<Settings>>;
 /// Load on startup or persist one path. Only one operation may be in flight.
 fn sync_settings(
     app: &AppWindow,
-    all_games: &Arc<Mutex<Vec<GameEntry>>>,
+    all_games: &SharedLibrary,
     settings: &SharedSettings,
     change: Option<(PathSetting, String, bool)>,
 ) {
@@ -207,6 +261,9 @@ fn sync_settings(
     let mut next = lock_settings(&settings).clone();
     if let Err(err) = std::thread::Builder::new().spawn(move || {
         let file = settings_file_path();
+        let profile = change
+            .is_none()
+            .then(|| Profile::load(&file.with_file_name("profile.txt")));
         let field = change.as_ref().map(|(field, ..)| *field);
         let result = match change {
             None => Settings::load(&file).map_err(|err| {
@@ -225,6 +282,20 @@ fn sync_settings(
         let _ = slint::invoke_from_event_loop(move || {
             let Some(app) = weak.upgrade() else { return };
             app.set_settings_busy(false);
+            if let Some(profile) = profile {
+                let mut catalog = lock_games(&all_games);
+                match profile {
+                    Ok(profile) => {
+                        personal::apply(&app, &profile);
+                        catalog.profile = profile;
+                        catalog.editable = true;
+                        app.set_editable(true);
+                    }
+                    Err(err) => app.set_profile_error(
+                        format!("Профиль не прочитан. Изменения отключены: {err}").into(),
+                    ),
+                }
+            }
             let rescan = field.is_none() || result.is_ok();
             match result {
                 Ok(next) => {
@@ -310,10 +381,7 @@ fn path_text(path: Option<&std::path::Path>) -> slint::SharedString {
         .unwrap_or_default()
 }
 
-/// Locks the shared game list, recovering from poisoning: the list is only
-/// ever replaced as a whole on the UI thread, so a panic elsewhere cannot
-/// leave it inconsistent.
-fn lock_games(all_games: &Mutex<Vec<GameEntry>>) -> std::sync::MutexGuard<'_, Vec<GameEntry>> {
+fn lock_games(all_games: &SharedLibrary) -> std::sync::MutexGuard<'_, Catalog> {
     all_games.lock().unwrap_or_else(|err| err.into_inner())
 }
 
@@ -332,22 +400,6 @@ fn settings_file_path() -> PathBuf {
             .join("settings.ini"),
         None => std::env::temp_dir().join("RustSteam").join("settings.ini"),
     }
-}
-
-/// Filters the full list by `query` and pushes the result into the UI model.
-fn show_filtered_games(app: &AppWindow, all_games: &Mutex<Vec<GameEntry>>, query: &str) {
-    let query = query.trim().to_lowercase();
-    let visible: Vec<GameEntry> = lock_games(all_games)
-        .iter()
-        .filter(|game| matches_query(game, &query))
-        .cloned()
-        .collect();
-    app.set_game_entries(slint::ModelRc::new(slint::VecModel::from(visible)));
-}
-
-/// The query is already trimmed and lowercased by the caller.
-fn matches_query(game: &GameEntry, query: &str) -> bool {
-    query.is_empty() || game.name.to_lowercase().contains(query)
 }
 
 /// Use up to two Unicode initials without allocating an uppercase title.
@@ -378,6 +430,7 @@ fn to_game_entry(game: &InstalledGame, running_app_id: Option<u32>, now_unix: u6
             running_app_id,
             now_unix,
         )),
+        ..Default::default()
     }
 }
 
@@ -401,7 +454,7 @@ enum LibraryAction {
 /// model. The resolved Steam root is shown in the Settings section.
 fn refresh_library(
     app: &slint::Weak<AppWindow>,
-    all_games: &Arc<Mutex<Vec<GameEntry>>>,
+    all_games: &SharedLibrary,
     settings: &SharedSettings,
     action: LibraryAction,
 ) {
@@ -455,9 +508,9 @@ fn refresh_library(
             }
             if scanned.is_err() {
                 app.set_pending_updates(-1);
-                lock_games(&all_games).clear();
-                app.set_game_entries(slint::ModelRc::default());
-                app.set_featured_game(GameEntry::default());
+                lock_games(&all_games).games.clear();
+                storage::populate(&app, &[]);
+                app.invoke_rebuild();
                 app.set_steam_root_text("Не удалось определить каталог Steam.".into());
             }
             match scanned {
@@ -471,24 +524,24 @@ fn refresh_library(
                         Some(_) => app.set_steam_root_text("Список библиотек Steam недоступен. Поиск только в указанном каталоге игр.".into()),
                         None => {}
                     }
-                    let recent = most_recent_game(&games);
-                    app.set_has_recent(recent.is_some());
-                    app.set_featured_game(
-                        recent
-                            .or_else(|| games.first())
-                            .map(|game| to_game_entry(game, running_app_id, now_unix))
-                            .unwrap_or_default(),
-                    );
-                    *lock_games(&all_games) = games
-                        .iter()
-                        .map(|game| to_game_entry(game, running_app_id, now_unix))
-                        .collect();
-                    app.set_library_hint(if games.is_empty() {
+                    storage::populate(&app, &games);
+                    let empty = games.is_empty();
+                    {
+                        let mut catalog = lock_games(&all_games);
+                        catalog.running = running_app_id;
+                        catalog.now = now_unix;
+                        catalog.games = games;
+                        if catalog.root != folders.steam_root || catalog.root.is_none() {
+                            catalog.root = folders.steam_root;
+                            personal::reset_art(&app, &catalog);
+                        }
+                    }
+                    app.set_library_hint(if empty {
                         "В библиотеках нет установленных игр.".into()
                     } else {
                         "".into()
                     });
-                    show_filtered_games(&app, &all_games, &app.get_search_text());
+                    app.invoke_rebuild();
                 }
                 Err(DiscoveryError::SteamNotFound) => {
                     app.set_library_hint("Steam не найден на этом компьютере.".into());
@@ -519,7 +572,7 @@ fn refresh_downloads(app: &AppWindow, settings: &SharedSettings) {
             .inspect_err(|err| {
                 ruststeam::log::log_error(&format!("Не удалось проверить загрузки: {err}"))
             })
-            .map(|folders| scan_active_downloads(&folders.libraries));
+            .map(|folders| scan_download_queue(&folders.libraries, running_app_id()));
         // Deliver the result to the UI thread. An error here means the
         // event loop is already gone, i.e. the app is shutting down.
         let _ = slint::invoke_from_event_loop(move || {
@@ -535,17 +588,11 @@ fn refresh_downloads(app: &AppWindow, settings: &SharedSettings) {
             }
             if scanned.is_err() {
                 app.set_download_entries(slint::ModelRc::default());
+                app.set_active_downloads(0);
+                app.set_remaining_text(Default::default());
             }
             match scanned {
-                Ok(downloads) => {
-                    let entries: Vec<GameEntry> = downloads.iter().map(to_download_entry).collect();
-                    app.set_download_entries(slint::ModelRc::new(slint::VecModel::from(entries)));
-                    app.set_downloads_hint(if downloads.is_empty() {
-                        "Активных загрузок нет.".into()
-                    } else {
-                        "".into()
-                    });
-                }
+                Ok(queue) => show_download_queue(&app, &queue),
                 Err(DiscoveryError::SteamNotFound) => {
                     app.set_downloads_hint("Steam не найден на этом компьютере.".into());
                 }
@@ -556,6 +603,26 @@ fn refresh_downloads(app: &AppWindow, settings: &SharedSettings) {
             }
         });
     });
+}
+
+fn show_download_queue(app: &AppWindow, queue: &DownloadQueue) {
+    app.set_active_downloads(queue.active.len() as i32);
+    app.set_pending_updates(queue.waiting.len() as i32);
+    app.set_remaining_text(format_size(queue.remaining()).into());
+    let mut entries: Vec<_> = queue.active.iter().map(to_download_entry).collect();
+    entries.extend(queue.waiting.iter().map(|game| GameEntry {
+        name: game.name.as_str().into(),
+        app_id: game.app_id as i32,
+        initials: initials(&game.name),
+        status: GameStatus::NeedsUpdate,
+        ..Default::default()
+    }));
+    app.set_downloads_hint(if entries.is_empty() {
+        "Нет активных загрузок и ожидающих обновлений.".into()
+    } else {
+        Default::default()
+    });
+    app.set_download_entries(slint::ModelRc::new(slint::VecModel::from(entries)));
 }
 
 /// Maps an active download to its display representation. Downloads are
@@ -574,6 +641,7 @@ fn to_download_entry(download: &ActiveDownload) -> GameEntry {
         initials: initials(&download.name),
         progress: progress_percent(download.downloaded_bytes, download.total_bytes),
         status: GameStatus::Installed,
+        ..Default::default()
     }
 }
 
@@ -602,8 +670,9 @@ fn format_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        badge_status, format_size, initials, matches_query, progress_percent, to_download_entry,
-        to_game_entry, update_path, GameEntry, GameStatus, PathSetting, Settings, BYTES_PER_MB,
+        badge_status, catalog::matches_query, format_size, initials, progress_percent,
+        to_download_entry, to_game_entry, update_path, GameEntry, GameStatus, PathSetting,
+        Settings, BYTES_PER_MB,
     };
     use ruststeam::steam::downloads::ActiveDownload;
     use ruststeam::steam::manifest::InstalledGame;
@@ -638,11 +707,11 @@ mod tests {
             app_id: 251570,
             ..Default::default()
         };
-        assert!(matches_query(&game, ""));
-        assert!(matches_query(&game, "days to"));
-        assert!(matches_query(&game, "7"));
-        assert!(!matches_query(&game, "251570"));
-        assert!(!matches_query(&game, "251"));
+        assert!(matches_query(&game.name, ""));
+        assert!(matches_query(&game.name, "days to"));
+        assert!(matches_query(&game.name, "7"));
+        assert!(!matches_query(&game.name, "251570"));
+        assert!(!matches_query(&game.name, "251"));
     }
 
     #[test]
@@ -729,6 +798,22 @@ mod tests {
             state_flags,
             last_updated,
         }
+    }
+
+    #[test]
+    fn only_a_real_installation_child_can_be_opened_in_explorer() {
+        let temp = std::env::temp_dir().join(format!("ruststeam-game-path-{}", std::process::id()));
+        let path = temp.join("steamapps").join("common").join("Game & friends");
+        std::fs::create_dir_all(&path).unwrap();
+        let mut game = installed_game(4, NOW);
+        game.library = temp.clone();
+        game.install_dir = "Game & friends".into();
+        assert_eq!(super::installation_folder(&game).unwrap(), path);
+        for bad in ["..", r"..\Steam", r"C:\Windows", ".", "missing", ""] {
+            game.install_dir = bad.into();
+            assert!(super::installation_folder(&game).is_err());
+        }
+        std::fs::remove_dir_all(temp).unwrap();
     }
 
     #[test]

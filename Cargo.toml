@@ -6,6 +6,8 @@ description = "Lightweight gaming client for Windows"
 build = "build.rs"
 
 [dependencies]
+# Decode and downsize cached Steam artwork off the UI thread, using Slint's image codecs.
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }
 slint = { version = "~1.19", features = ["unstable-winit-030"] }
 
 [target.'cfg(windows)'.dependencies]

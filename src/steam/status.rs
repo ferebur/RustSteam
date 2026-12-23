@@ -24,12 +24,16 @@ pub fn pending_updates(
 ) -> usize {
     games
         .iter()
-        .filter(|game| {
-            Some(game.app_id) != running_app_id
-                && game.state_flags & STATE_FLAGS_UPDATE_REQUIRED != 0
-                && game.state_flags & STATE_FLAGS_UPDATE_IN_PROGRESS == 0
-        })
+        .filter(|game| waiting_for_update(game.app_id, game.state_flags, running_app_id))
         .count()
+}
+
+/// Reuse the same rule for the navigation counter and the downloads queue.
+pub(super) fn waiting_for_update(id: u32, flags: u32, running: Option<u32>) -> bool {
+    Some(id) != running
+        && flags & STATE_FLAGS_FULLY_INSTALLED != 0
+        && flags & STATE_FLAGS_UPDATE_REQUIRED != 0
+        && flags & STATE_FLAGS_UPDATE_IN_PROGRESS == 0
 }
 
 /// The status RustSteam shows for a game, in priority order.

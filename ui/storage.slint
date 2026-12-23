@@ -1,0 +1,341 @@
+import { ListView } from "std-widgets.slint";
+import { Theme, Action } from "controls.slint";
+
+export struct StorageItem {
+    app-id: int,
+    name: string,
+    size-text: string,
+    offset: float,
+    share: float,
+}
+
+export struct StorageGroup {
+    path: string,
+    size-text: string,
+    items: [StorageItem],
+    alphabetical: [int],
+}
+
+// Keep the chart, legend and list in sync, including after a sort.
+global Usage {
+    public pure function tint(rank: int) -> color {
+        return rank == 0 ? #61d6ac : rank == 1 ? #77afff : rank == 2 ? #cc99ff : #687691;
+    }
+
+    public pure function percent(share: float) -> string {
+        return share == 0 ? "—" : share < 0.01 ? "< 1%" : "\{round(share * 100)}%";
+    }
+}
+
+component StorageButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected;
+    out property <bool> hovered: touch.has-hover || keys.has-focus;
+    callback clicked;
+    border-radius: 8px;
+    background: root.selected ? Theme.accent.with-alpha(0.13)
+        : root.hovered ? Theme.text.with-alpha(0.075) : transparent;
+    border-width: 1px;
+    border-color: keys.has-focus ? Theme.accent : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    keys := FocusScope {
+        width: 0px;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+component StorageRow inherits StorageButton {
+    in property <StorageItem> game;
+    in property <int> rank;
+    label: "Открыть карточку \{root.game.name}, \{root.game.size-text}";
+    height: 48px;
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 16px;
+        cross-axis-alignment: center;
+        spacing: 14px;
+        Rectangle {
+            width: 9px;
+            height: 9px;
+            border-radius: 5px;
+            background: Usage.tint(root.rank);
+        }
+        Text {
+            text: root.game.name;
+            color: Theme.text;
+            font-size: 14px;
+            font-weight: 600;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Rectangle {
+            width: min(250px, root.width * 0.23);
+            height: 5px;
+            border-radius: 3px;
+            background: Theme.line;
+            Rectangle {
+                x: 0px;
+                width: parent.width * root.game.share;
+                background: Usage.tint(root.rank);
+                border-radius: 3px;
+            }
+        }
+        Text {
+            width: 50px;
+            horizontal-alignment: right;
+            text: Usage.percent(root.game.share);
+            color: Theme.muted;
+            font-size: 13px;
+        }
+        Text {
+            width: 96px;
+            horizontal-alignment: right;
+            text: root.game.size-text;
+            color: Theme.text;
+            font-weight: 600;
+            font-size: 14px;
+            overflow: elide;
+        }
+        Path {
+            width: 7px;
+            height: 12px;
+            stroke: root.hovered ? Theme.accent : Theme.muted;
+            stroke-width: 1.5px;
+            commands: "M0 0 L5 5 L0 10";
+        }
+    }
+}
+
+export component StoragePage inherits Rectangle {
+    in property <[StorageGroup]> groups;
+    in property <string> total;
+    callback details(int);
+    private property <int> choice;
+    private property <int> selected: min(root.choice, root.groups.length - 1);
+    private property <StorageGroup> group: root.groups[root.selected];
+    private property <bool> compact: root.height < 370px;
+    private property <int> sort-mode; // Largest, smallest, alphabetical.
+    vertical-stretch: 1;
+
+    if root.groups.length == 0 : VerticalLayout {
+        alignment: center;
+        spacing: 8px;
+        Text {
+            text: "Нет данных об играх";
+            color: Theme.text;
+            font-weight: 600;
+            font-size: 18px;
+            horizontal-alignment: center;
+        }
+        Text {
+            text: "Проверьте пути к библиотекам Steam в настройках.";
+            horizontal-alignment: center;
+            color: Theme.muted;
+            font-size: 14px;
+        }
+    }
+
+    if root.groups.length > 0 : VerticalLayout {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        spacing: root.compact ? 8px : 14px;
+        Rectangle {
+            height: root.compact ? 100px : 164px;
+            background: Theme.panel;
+            border-radius: 14px;
+            VerticalLayout {
+                padding-left: 20px;
+                padding-right: 20px;
+                padding-top: root.compact ? 8px : 16px;
+                padding-bottom: root.compact ? 12px : 16px;
+                spacing: root.compact ? 6px : 12px;
+                HorizontalLayout {
+                    height: 32px;
+                    spacing: 12px;
+                    cross-axis-alignment: center;
+                    if root.groups.length == 1 : Text {
+                        text: root.group.path;
+                        font-size: 15px;
+                        font-weight: 600;
+                        color: Theme.text;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                    }
+                    if root.groups.length > 1 : StorageButton {
+                        height: 32px;
+                        horizontal-stretch: 1;
+                        background: self.hovered ? Theme.line : Theme.canvas;
+                        label: "Выбрать библиотеку, \{root.group.path}";
+                        clicked => { chooser.show(); }
+                        HorizontalLayout {
+                            cross-axis-alignment: center;
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 8px;
+                            Text {
+                                text: root.group.path;
+                                color: Theme.text;
+                                font-size: 14px;
+                                font-weight: 600;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                            }
+                            Path {
+                                width: 12px;
+                                height: 7px;
+                                stroke: Theme.muted;
+                                stroke-width: 1.5px;
+                                commands: "M0 0 L5 5 L10 0";
+                            }
+                        }
+                        chooser := PopupWindow {
+                            x: 0px;
+                            y: 36px;
+                            width: parent.width;
+                            height: min(root.groups.length * 42px + 12px, root.height - 70px);
+                            Rectangle {
+                                background: Theme.panel;
+                                border-radius: 10px;
+                                border-width: 1px;
+                                border-color: Theme.line;
+                                ListView {
+                                    width: parent.width - 12px;
+                                    height: parent.height - 12px;
+                                    for library[i] in root.groups : StorageButton {
+                                        height: 42px;
+                                        selected: root.selected == i;
+                                        label: library.path;
+                                        clicked => {
+                                            root.choice = i;
+                                            games.ensure-row-visible(0, ScrollBehavior.instant);
+                                        }
+                                        HorizontalLayout {
+                                            padding-left: 12px;
+                                            padding-right: 12px;
+                                            cross-axis-alignment: center;
+                                            spacing: 8px;
+                                            Text {
+                                                text: library.path;
+                                                color: Theme.text;
+                                                overflow: elide;
+                                                horizontal-stretch: 1;
+                                                font-size: 13px;
+                                            }
+                                            Text {
+                                                text: library.size-text;
+                                                color: Theme.muted;
+                                                font-size: 13px;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Text {
+                        text: root.groups.length == 1 ? "Размер по данным Steam" : "Все библиотеки   \{root.total}";
+                        color: Theme.muted;
+                        font-size: 13px;
+                    }
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    cross-axis-alignment: center;
+                    spacing: 10px;
+                    Text {
+                        text: root.group.size-text;
+                        font-size: root.compact ? 21px : 28px;
+                        color: Theme.text;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: root.group.size-text == "—" ? "Steam не указал размер игр" : "занимают игры по данным Steam";
+                        font-size: 13px;
+                        color: Theme.muted;
+                    }
+                }
+                Rectangle {
+                    height: root.compact ? 8px : 14px;
+                    border-radius: 6px;
+                    clip: true;
+                    background: root.group.size-text == "—" ? Theme.line : Usage.tint(3);
+                    for i in min(3, root.group.items.length) : Rectangle {
+                        private property <StorageItem> game: root.group.items[i];
+                        x: parent.width * self.game.offset;
+                        width: parent.width * self.game.share;
+                        background: Usage.tint(i);
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.details(parent.game.app-id); }
+                        }
+                    }
+                }
+                if !root.compact : HorizontalLayout {
+                    spacing: 14px;
+                    for i in min(root.group.items.length, 4) : HorizontalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 8px;
+                        cross-axis-alignment: center;
+                        Rectangle {
+                            width: 9px;
+                            height: 9px;
+                            border-radius: 5px;
+                            background: Usage.tint(i);
+                        }
+                        Text {
+                            text: i == 3 && root.group.items.length > 4 ? "Ещё \{root.group.items.length - 3}" : root.group.items[i].name;
+                            color: Theme.muted;
+                            font-size: 13px;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            height: 36px;
+            spacing: 6px;
+            cross-axis-alignment: center;
+            Text {
+                text: "Игры";
+                color: Theme.text;
+                font-weight: 600;
+                font-size: 18px;
+            }
+            Text {
+                text: root.group.items.length;
+                color: Theme.muted;
+                font-size: 15px;
+                horizontal-stretch: 1;
+            }
+            for label[i] in ["Сначала крупные", "Сначала мелкие", "По названию"] : Action {
+                label: label;
+                tab: true;
+                active: root.sort-mode == i;
+                clicked => {
+                    root.sort-mode = i;
+                    games.ensure-row-visible(0, ScrollBehavior.instant);
+                }
+            }
+        }
+        games := ListView {
+            for i in root.group.items.length : StorageRow {
+                rank: root.sort-mode == 0 ? i : root.sort-mode == 1 ? root.group.items.length - 1 - i : root.group.alphabetical[i];
+                game: root.group.items[self.rank];
+                clicked => { root.details(self.game.app-id); }
+            }
+        }
+    }
+}

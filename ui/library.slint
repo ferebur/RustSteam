@@ -1,0 +1,182 @@
+import { ListView } from "std-widgets.slint";
+import { Theme, Action } from "controls.slint";
+import { GameEntry, Spotlight, GameCard, GameRow } from "games.slint";
+
+export enum Scope { all, favorites, hidden, collection }
+export enum Filter { all, played, updates }
+
+export component LibraryPage inherits Rectangle {
+    in property <[GameEntry]> games;
+    in property <GameEntry> featured;
+    in property <int> feature-count;
+    in-out property <int> feature-index;
+    in property <string> query;
+    in property <string> hint;
+    in property <bool> busy;
+    in property <bool> editable;
+    in property <bool> show-hero;
+    in property <Scope> scope;
+    in-out property <Filter> filter;
+    in-out property <int> sort-mode;
+    in-out property <int> layout-mode;
+    callback clear;
+    callback rebuild;
+    callback preferences;
+    callback launch(int);
+    callback update(int);
+    callback favorite(int);
+    callback details(int);
+    callback settings;
+    callback open-library;
+    private property <bool> narrow: root.width < 750px;
+    private property <int> columns: max(2, min(7, floor((self.width + 14px) / 210px)));
+    private property <[string]> sort-names: ["По названию", "По запуску", "По размеру", "По обновлению"];
+    private property <bool> show-featured: root.show-hero && root.height >= 446px && root.query == "" && root.filter == Filter.all
+        && root.feature-count > 0 && root.scope != Scope.hidden;
+    vertical-stretch: 1;
+    changed query => { root.to-start(); }
+    changed scope => { root.to-start(); }
+    changed filter => { root.to-start(); }
+    changed sort-mode => { root.to-start(); }
+    changed layout-mode => { root.to-start(); }
+    function to-start() {
+        if root.games.length > 0 { list.ensure-row-visible(0, ScrollBehavior.instant); }
+    }
+
+    VerticalLayout {
+        x: 0px; y: 0px;
+        width: root.width; height: root.height;
+        spacing: 15px;
+        if root.show-featured : Spotlight {
+            height: min(250px, max(160px, root.height * 0.335));
+            game: root.featured;
+            count: root.feature-count;
+            index: root.feature-index;
+            launch => { root.launch(root.featured.app-id); }
+            details => { root.details(root.featured.app-id); }
+            favorite => { root.favorite(root.featured.app-id); }
+            editable: root.editable;
+            update => { root.update(root.featured.app-id); }
+            step(delta) => { root.feature-index = mod(root.feature-index + root.feature-count + delta, max(1, root.feature-count)); }
+        }
+        HorizontalLayout {
+            spacing: root.narrow ? 2px : 6px;
+            height: 36px;
+            cross-axis-alignment: center;
+            for name[i] in ["Все", "Запускались", "Обновления"] : Action {
+                label: name;
+                tab: true;
+                active: root.filter == (i == 0 ? Filter.all : i == 1 ? Filter.played : Filter.updates);
+                clicked => {
+                    root.filter = i == 0 ? Filter.all : i == 1 ? Filter.played : Filter.updates;
+                    root.rebuild();
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Action {
+                icon: @image-url("icons/sort.svg");
+                description: "Сортировка";
+                label: root.width < 646px ? "" : root.sort-names[root.sort-mode];
+                square: root.width < 646px;
+                clicked => { sorter.show(); }
+                sorter := PopupWindow {
+                    x: parent.width - self.width;
+                    y: parent.height + 5px;
+                    width: 188px;
+                    height: 172px;
+                    Rectangle {
+                        background: Theme.panel;
+                        border-width: 1px; border-color: Theme.line;
+                        border-radius: 10px;
+                        VerticalLayout {
+                            padding: 8px; spacing: 4px;
+                            for name[i] in root.sort-names : Action {
+                                label: name;
+                                tab: true;
+                                active: root.sort-mode == i;
+                                clicked => {
+                                    root.sort-mode = i;
+                                    root.preferences();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Rectangle { width: 1px; height: 21px; background: Theme.line; }
+            for name[i] in ["Сетка", "Список", "Компактный список"] : Action {
+                width: 34px;
+                height: 34px;
+                square: true;
+                tab: true;
+                icon: i == 0 ? @image-url("icons/library.svg") : i == 1 ? @image-url("icons/list.svg") : @image-url("icons/compact.svg");
+                description: name;
+                active: root.layout-mode == i;
+                clicked => { root.layout-mode = i; root.preferences(); }
+            }
+        }
+        body := Rectangle {
+            vertical-stretch: 1;
+            clip: true;
+            list := ListView {
+                visible: root.games.length > 0;
+                for line in ceil(root.games.length / (root.layout-mode == 0 ? root.columns : 1)) : Rectangle {
+                    private property <length> cell-width: (self.width - (root.columns - 1) * 14px) / root.columns;
+                    height: root.layout-mode == 0 ? self.cell-width * 0.467 + 76px : root.layout-mode == 1 ? 72px : 46px;
+                    if root.layout-mode != 0 : GameRow {
+                        game: root.games[line];
+                        compact: root.layout-mode == 2;
+                        editable: root.editable;
+                        launch => { root.launch(self.game.app-id); }
+                        favorite => { root.favorite(self.game.app-id); }
+                        details => { root.details(self.game.app-id); }
+                        update => { root.update(self.game.app-id); }
+                    }
+                    for column in (root.layout-mode == 0 ? min(root.columns, max(0, root.games.length - line * root.columns)) : 0) : GameCard {
+                        game: root.games[line * root.columns + column];
+                        editable: root.editable;
+                        x: column * (parent.cell-width + 14px);
+                        y: 0px;
+                        width: parent.cell-width;
+                        height: parent.height - 14px;
+                        launch => { root.launch(self.game.app-id); }
+                        favorite => { root.favorite(self.game.app-id); }
+                        details => { root.details(self.game.app-id); }
+                        update => { root.update(self.game.app-id); }
+                    }
+                }
+            }
+            if root.games.length == 0 : VerticalLayout {
+                alignment: center;
+                spacing: 12px;
+                Image {
+                    source: root.scope == Scope.favorites ? @image-url("icons/star.svg") : @image-url("icons/search.svg");
+                    width: 34px; height: 34px; colorize: Theme.accent;
+                    cross-axis-self-alignment: center;
+                }
+                Text {
+                    text: root.busy ? "Проверяем библиотеки…" : root.hint != "" ? root.hint
+                        : root.query != "" ? "Игры по этому запросу не найдены"
+                        : root.filter == Filter.updates ? "Нет игр, требующих обновления"
+                        : root.filter == Filter.played ? "В этой подборке нет истории запусков"
+                        : root.scope == Scope.favorites ? "Нажмите звезду на игре, чтобы добавить её в избранное"
+                        : root.scope == Scope.collection ? "Добавьте игры в коллекцию из их карточек"
+                        : "Здесь пока нет игр";
+                    color: Theme.muted;
+                    font-size: 15px;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                if !root.busy : Action {
+                    cross-axis-self-alignment: center;
+                    label: root.hint != "" ? "Настроить пути" : root.query != "" || root.filter != Filter.all ? "Сбросить фильтры" : "Все игры";
+                    clicked => {
+                        if root.hint != "" { root.settings(); }
+                        else if root.query != "" || root.filter != Filter.all { root.clear(); }
+                        else { root.open-library(); }
+                    }
+                }
+            }
+        }
+    }
+}

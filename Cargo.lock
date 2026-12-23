@@ -4312,6 +4312,7 @@ dependencies = [
 name = "ruststeam"
 version = "0.1.0"
 dependencies = [
+ "image",
  "slint",
  "slint-build",
  "winreg",

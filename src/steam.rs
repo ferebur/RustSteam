@@ -2,6 +2,7 @@
 //! and library folders, launching installed games, and scanning of the
 //! currently active downloads.
 
+pub mod artwork;
 pub mod discovery;
 pub mod downloads;
 pub mod launch;

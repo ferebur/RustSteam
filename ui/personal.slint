@@ -1,0 +1,260 @@
+import { ListView, LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
+import { Action, NavItem, Toggle, Hint, Theme } from "controls.slint";
+import { Cover, Star, StatusBadge, GameEntry, GameStatus } from "games.slint";
+
+export struct Collection { name: string, count: int, member: bool }
+export enum Edit { favorite, hide, member, create, delete, note, preferences, reset }
+
+export component Appearance inherits Rectangle {
+    in-out property <bool> show-art;
+    in-out property <bool> show-hero;
+    in-out property <int> layout-mode;
+    callback edited;
+    callback reset;
+    background: Theme.panel;
+    border-radius: 14px;
+    VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
+        HorizontalLayout {
+            cross-axis-alignment: center;
+            Text { text: "Оформление"; color: Theme.text; font-size: 18px; font-weight: 650; horizontal-stretch: 1; }
+            Action { label: "Вернуть стандартное"; tab: true; icon: @image-url("icons/refresh.svg"); clicked => { root.reset(); } }
+        }
+        HorizontalLayout {
+            height: 36px;
+            spacing: 8px;
+            cross-axis-alignment: center;
+            Text { text: "Тема"; font-size: 14px; color: Theme.text; horizontal-stretch: 1; }
+            for name[i] in ["Графит", "Полночь", "Чёрная"] : Action {
+                label: name;
+                active: Theme.palette-index == i;
+                clicked => { Theme.palette-index = i; root.edited(); }
+            }
+        }
+        HorizontalLayout {
+            height: 36px;
+            spacing: 10px;
+            cross-axis-alignment: center;
+            Text { text: "Цвет акцента"; font-size: 14px; color: Theme.text; horizontal-stretch: 1; }
+            for name[i] in ["Мандарин", "Небо", "Мята", "Лаванда", "Роза", "Мёд"] : Rectangle {
+                height: 34px;
+                width: 34px;
+                border-radius: 17px;
+                border-color: keys.has-focus || hit.has-hover ? Theme.text : Theme.accent-index == i ? Theme.swatch(i) : transparent;
+                border-width: 1.5px;
+                accessible-role: button;
+                accessible-label: name;
+                accessible-action-default => { Theme.accent-index = i; root.edited(); }
+                Rectangle {
+                    background: Theme.swatch(i);
+                    border-radius: 14px;
+                    height: 26px; width: 26px;
+                    if Theme.accent-index == i : Image { width: 17px; height: 17px; source: @image-url("icons/check.svg"); colorize: #121317; }
+                }
+                hit := TouchArea { mouse-cursor: pointer; clicked => { Theme.accent-index = i; root.edited(); } }
+                keys := FocusScope {
+                    width: 0px;
+                    key-pressed(ev) => {
+                        if ev.text == Key.Space || ev.text == Key.Return {
+                            Theme.accent-index = i;
+                            root.edited();
+                            return accept;
+                        }
+                        return reject;
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            height: 36px;
+            spacing: 8px;
+            cross-axis-alignment: center;
+            Text { text: "Вид библиотеки"; font-size: 14px; color: Theme.text; horizontal-stretch: 1; }
+            for name[i] in ["Сетка", "Список", "Компактный"] : Action {
+                label: name;
+                active: root.layout-mode == i;
+                clicked => { root.layout-mode = i; root.edited(); }
+            }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        Toggle {
+            label: "Баннер быстрого запуска";
+            checked: root.show-hero;
+            toggled => { root.show-hero = !root.show-hero; root.edited(); }
+        }
+        Toggle {
+            label: "Показывать свои обложки и обложки Steam";
+            checked: root.show-art;
+            toggled => { root.show-art = !root.show-art; root.edited(); }
+        }
+        Hint { text: "Ctrl+F — поиск     ·     F5 — обновить     ·     Esc — закрыть или очистить поиск"; }
+        Hint { text: "В поиске Enter открывает карточку. Ctrl+Enter запускает игру, если найдена ровно одна."; }
+    }
+}
+
+export component GameDetails inherits Rectangle {
+    in property <GameEntry> game;
+    in property <[Collection]> collections;
+    in property <bool> editable;
+    in-out property <string> note;
+    callback edit(Edit, int, string);
+    callback close;
+    callback launch;
+    callback steam;
+    callback folder;
+    callback new-collection;
+    callback cover-folder;
+    callback refresh-art;
+    private property <bool> small: root.height < 500px;
+    background: Theme.panel;
+    border-radius: 16px;
+    clip: true;
+    TouchArea { scroll-event(event) => { accept } }
+    VerticalLayout {
+        Rectangle {
+            height: root.small ? 80px : 148px;
+            Cover { game: root.game; large: true; }
+            Rectangle { background: @linear-gradient(0deg, #090b13f5, #090b131a); }
+            Action {
+                x: parent.width - self.width - 12px; y: 12px;
+                width: 32px; height: 32px; glass: true; square: true;
+                description: "Закрыть карточку";
+                icon: @image-url("icons/close.svg");
+                clicked => { root.close(); }
+            }
+            Text {
+                x: 22px; y: parent.height - self.height - 14px;
+                width: parent.width - 84px;
+                text: root.game.name;
+                color: Theme.text;
+                font-size: 26px;
+                font-weight: 700;
+                overflow: elide;
+            }
+        }
+        ScrollView {
+            VerticalLayout {
+                width: parent.width - 8px;
+                padding: 20px;
+                spacing: 14px;
+                alignment: start;
+                HorizontalLayout {
+                    spacing: 10px;
+                    cross-axis-alignment: center;
+                    StatusBadge { status: root.game.status; update-requested => { root.steam(); } }
+                    Text {
+                        text: root.game.size-text + "    ·    " + root.game.last-played + "    ·    ID " + root.game.app-id;
+                        color: Theme.muted;
+                        font-size: 13px;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                }
+                HorizontalLayout {
+                    height: 36px;
+                    spacing: 8px;
+                    alignment: start;
+                    Action { label: "Играть"; primary: true; icon: @image-url("icons/play.svg"); clicked => { root.launch(); } }
+                    Star { width: 36px; enabled: root.editable; favorite: root.game.favorite; clicked => { root.edit(Edit.favorite, root.game.app-id, ""); } }
+                    Action { label: "В Steam"; icon: @image-url("icons/external.svg"); clicked => { root.steam(); } }
+                    Action { label: "Папка"; icon: @image-url("icons/folder.svg"); clicked => { root.folder(); } }
+                    Action {
+                        enabled: root.editable;
+                        label: root.game.hidden ? "Вернуть" : "Скрыть";
+                        icon: @image-url("icons/hidden.svg");
+                        clicked => { root.edit(Edit.hide, root.game.app-id, ""); root.close(); }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.line; }
+                HorizontalLayout {
+                    height: 32px;
+                    cross-axis-alignment: center;
+                    Text { text: "Коллекции"; color: Theme.text; font-size: 16px; font-weight: 650; horizontal-stretch: 1; }
+                    Action {
+                        enabled: root.editable;
+                        label: "Создать";
+                        icon: @image-url("icons/plus.svg");
+                        tab: true;
+                        clicked => { root.new-collection(); }
+                    }
+                }
+                if root.collections.length > 0 : ListView {
+                    height: min(112px, 38px * root.collections.length);
+                    for entry in root.collections : NavItem {
+                        height: 38px;
+                        label: entry.name;
+                        icon: entry.member ? @image-url("icons/check.svg") : @image-url("icons/plus.svg");
+                        active: entry.member;
+                        clicked => { root.edit(Edit.member, root.game.app-id, entry.name); }
+                    }
+                }
+                if root.collections.length == 0 : Hint { text: "Создайте коллекцию, чтобы добавить в неё эту игру."; }
+                Text { text: "Моя заметка"; color: Theme.text; font-size: 16px; font-weight: 650; }
+                TextEdit {
+                    enabled: root.editable;
+                    height: 88px;
+                    text <=> root.note;
+                    accessible-label: "Моя заметка";
+                    placeholder-text: "Например, где остановился и что попробовать дальше";
+                    wrap: word-wrap;
+                    edited(text) => { root.edit(Edit.note, root.game.app-id, text); }
+                }
+                Hint { text: "Заметки и коллекции сохраняются на этом компьютере."; font-size: 12px; }
+                Rectangle { height: 1px; background: Theme.line; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    cross-axis-alignment: center;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+                        Text { text: "Свои обложки"; color: Theme.text; font-size: 15px; font-weight: 600; }
+                        Hint { text: "Карточка  " + root.game.app-id + ".jpg     ·     Баннер  " + root.game.app-id + "_hero.jpg"; font-size: 12px; }
+                    }
+                    Action { label: "Папка обложек"; icon: @image-url("icons/folder.svg"); clicked => { root.cover-folder(); } }
+                    Action { label: "Обновить"; icon: @image-url("icons/refresh.svg"); clicked => { root.refresh-art(); } }
+                }
+            }
+        }
+    }
+}
+
+export component CollectionDialog inherits Rectangle {
+    in property <string> error;
+    in property <string> remove-name;
+    in property <bool> adding-game;
+    callback confirm(string);
+    callback close;
+    private property <string> name;
+    private property <bool> removing: root.remove-name != "";
+    width: 410px;
+    height: root.error == "" ? 184px : 216px;
+    border-radius: 16px;
+    background: Theme.panel;
+    TouchArea { }
+    VerticalLayout {
+        padding: 22px;
+        spacing: 14px;
+        Text { text: root.removing ? "Удалить коллекцию?" : "Новая коллекция"; color: Theme.text; font-weight: 650; font-size: 19px; }
+        if root.removing : Hint { text: "«" + root.remove-name + "» исчезнет из списка. Все игры останутся в библиотеке."; wrap: char-wrap; }
+        if !root.removing : editor := LineEdit {
+            height: 36px;
+            text <=> root.name;
+            placeholder-text: "Название коллекции";
+            accepted(text) => { root.confirm(text); }
+            init => { self.focus(); }
+        }
+        if root.error != "" : Hint { text: root.error; color: #ff9a87; }
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+            Action { label: "Отмена"; clicked => { root.close(); } }
+            Action {
+                primary: true;
+                label: root.removing ? "Удалить" : root.adding-game ? "Создать и добавить" : "Создать";
+                enabled: root.removing || root.name != "";
+                clicked => { root.confirm(root.name); }
+            }
+        }
+    }
+}
