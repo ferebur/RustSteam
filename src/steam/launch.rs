@@ -1,4 +1,4 @@
-//! Launching installed games through the official `steam://` protocol.
+//! Opening installed games, Steam downloads and validating chat navigation.
 //!
 //! Steam registers the `steam://run/<app_id>` URL scheme; handing that URL
 //! to the OS default handler is the only supported way to start a game from
@@ -22,7 +22,7 @@ impl fmt::Display for LaunchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             LaunchError::InvalidAppId(id) => write!(f, "недопустимый app id: {id}"),
-            LaunchError::Open(err) => write!(f, "не удалось открыть ссылку запуска: {err}"),
+            LaunchError::Open(err) => write!(f, "не удалось открыть ссылку Steam: {err}"),
         }
     }
 }
@@ -58,22 +58,106 @@ where
 /// error surfaces only later, from Steam's own dialog.
 #[cfg(windows)]
 pub fn launch(app_id: u32) -> Result<(), LaunchError> {
-    launch_with(app_id, |url| {
-        // `start` with an empty title hands the URL to the default handler
-        // (protocol dispatch via ShellExecute) and returns immediately, so
-        // the UI thread is never blocked. The URL contains only `steam://`
-        // and decimal digits, which are safe for the shell.
-        std::process::Command::new("cmd")
-            .args(["/c", "start", ""])
-            .arg(url)
-            .spawn()
-            .map(|_| ())
-    })
+    launch_with(app_id, open_url)
+}
+
+/// Open the game's library page so the user can update without launching.
+#[cfg(windows)]
+pub fn open_game_details(app_id: u32) -> Result<(), LaunchError> {
+    open_url(&details_url(app_id)?).map_err(|err| LaunchError::Open(err.to_string()))
+}
+
+/// Open the download manager once. The user controls the queue in Steam.
+#[cfg(windows)]
+pub fn open_downloads() -> Result<(), LaunchError> {
+    open_downloads_with(open_url)
+}
+
+fn open_downloads_with(open: impl FnOnce(&str) -> std::io::Result<()>) -> Result<(), LaunchError> {
+    open("steam://open/downloads").map_err(|err| LaunchError::Open(err.to_string()))
+}
+
+fn details_url(app_id: u32) -> Result<String, LaunchError> {
+    if app_id == 0 {
+        return Err(LaunchError::InvalidAppId(app_id));
+    }
+    Ok(format!("steam://nav/games/details/{app_id}"))
+}
+
+pub const CHAT_URL: &str = "https://steamcommunity.com/chat/";
+
+/// Start RustSteam with the Friends panel open.
+pub const CHAT_MODE: &str = "--friends";
+
+/// Only accept official HTTPS origins, including Steam's sign-in redirects.
+pub fn chat_navigation_allowed(url: &str) -> bool {
+    [
+        "https://steamcommunity.com/",
+        "https://login.steampowered.com/",
+        "https://store.steampowered.com/",
+        "https://help.steampowered.com/",
+    ]
+    .iter()
+    .any(|origin| url.starts_with(origin))
+}
+
+// Only fixed URLs and numeric app IDs may reach the shell.
+#[cfg(windows)]
+fn open_url(url: &str) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::process::Command::new("cmd.exe")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(["/d", "/c", "start", "", url])
+        .spawn()
+        .map(|_| ())
 }
 
 #[cfg(test)]
 mod tests {
     use super::{launch, launch_with, run_url, LaunchError};
+
+    #[test]
+    fn bulk_update_only_navigates_to_downloads() {
+        let mut seen = Vec::new();
+        super::open_downloads_with(|url| {
+            seen.push(url.to_owned());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(seen, ["steam://open/downloads"]);
+        assert_eq!(
+            super::open_downloads_with(|_| Err(std::io::Error::other("no handler"))),
+            Err(LaunchError::Open("no handler".into()))
+        );
+    }
+
+    #[test]
+    fn update_opens_the_selected_game_without_running_it() {
+        assert_eq!(
+            super::details_url(440).unwrap(),
+            "steam://nav/games/details/440"
+        );
+        assert_eq!(super::details_url(0), Err(LaunchError::InvalidAppId(0)));
+    }
+
+    #[test]
+    fn chat_stays_on_steam_https_origins() {
+        assert!(super::chat_navigation_allowed(super::CHAT_URL));
+        assert!(super::chat_navigation_allowed(
+            "https://login.steampowered.com/jwt/"
+        ));
+        for url in [
+            "steam://open/friends",
+            "steam://run/440",
+            "http://steamcommunity.com/",
+            "https://steamcommunity.com.example.org/",
+            "https://steamcommunity.com@example.org/",
+        ] {
+            assert!(!super::chat_navigation_allowed(url));
+        }
+    }
 
     #[test]
     fn builds_run_url() {

@@ -31,6 +31,8 @@ pub enum DiscoveryError {
     /// The user-specified Steam path override does not point to an existing
     /// directory.
     OverrideInvalid { path: PathBuf },
+    /// The manually selected games directory is missing or not a Steam library.
+    GamesPathInvalid { path: PathBuf },
     /// `steamapps\libraryfolders.vdf` does not exist under the Steam root.
     LibraryFoldersNotFound { path: PathBuf },
     /// `libraryfolders.vdf` exists but could not be read.
@@ -48,6 +50,9 @@ impl fmt::Display for DiscoveryError {
             DiscoveryError::SteamNotFound => write!(f, "Steam installation not found"),
             DiscoveryError::OverrideInvalid { path } => {
                 write!(f, "invalid Steam path override: {}", path.display())
+            }
+            DiscoveryError::GamesPathInvalid { path } => {
+                write!(f, "каталог игр Steam недоступен: {}", path.display())
             }
             DiscoveryError::LibraryFoldersNotFound { path } => {
                 write!(f, "{} not found", path.display())
@@ -68,7 +73,8 @@ impl std::error::Error for DiscoveryError {
             DiscoveryError::ReadLibraryFolders { source, .. } => Some(source),
             DiscoveryError::ParseLibraryFolders(err) => Some(err),
             DiscoveryError::SteamNotFound | DiscoveryError::OverrideInvalid { .. } => None,
-            DiscoveryError::LibraryFoldersNotFound { .. } => None,
+            DiscoveryError::LibraryFoldersNotFound { .. }
+            | DiscoveryError::GamesPathInvalid { .. } => None,
         }
     }
 }
@@ -197,6 +203,77 @@ pub fn discover_library_folders_with(
     discover_libraries(&steam_root)
 }
 
+/// Resolves an existing library, steamapps or steamapps\common to the root
+/// expected by both manifest scanners.
+pub fn games_library_root(path: &Path) -> Option<&Path> {
+    if !path.is_absolute() || !path.is_dir() {
+        return None;
+    }
+    if path.join(STEAM_APPS_DIR).is_dir() {
+        return Some(path);
+    }
+    let apps = if path.file_name()?.eq_ignore_ascii_case("common") {
+        path.parent()?
+    } else {
+        path
+    };
+    if apps.file_name()?.eq_ignore_ascii_case(STEAM_APPS_DIR) {
+        apps.parent()
+    } else {
+        None
+    }
+}
+
+/// Steam installation and library roots used for one scan.
+#[derive(Debug)]
+pub struct LibraryFolders {
+    /// Resolved Steam installation, independent of the additional games folder.
+    pub steam_root: Option<PathBuf>,
+    /// Unique libraries in scan order, with the selected library first.
+    pub libraries: Vec<PathBuf>,
+    /// One source failed, but the other can still supply games.
+    pub warning: Option<DiscoveryError>,
+}
+
+/// Combines Steam's library list with the user's optional games folder.
+///
+/// # Errors
+/// Returns a discovery error when neither source can be read.
+#[cfg(windows)]
+pub fn discover_for_settings(
+    settings: &crate::settings::Settings,
+) -> Result<LibraryFolders, DiscoveryError> {
+    let mut steam_root = None;
+    let automatic = resolve_steam_root(settings.steam_path.as_deref()).and_then(|root| {
+        let result = discover_libraries(&root);
+        steam_root = Some(root);
+        result
+    });
+    let (mut libraries, mut warning) = match automatic {
+        Ok(libraries) => (libraries, None),
+        Err(err) if settings.games_path.is_some() => (Vec::new(), Some(err)),
+        Err(err) => return Err(err),
+    };
+    if let Some(path) = &settings.games_path {
+        if let Some(root) = games_library_root(path) {
+            let key = normalize_key(root);
+            libraries.retain(|other| normalize_key(other) != key);
+            libraries.insert(0, root.to_path_buf());
+        } else {
+            let err = DiscoveryError::GamesPathInvalid { path: path.clone() };
+            if libraries.is_empty() {
+                return Err(err);
+            }
+            warning = Some(err);
+        }
+    }
+    Ok(LibraryFolders {
+        steam_root,
+        libraries,
+        warning,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{discover_libraries, DiscoveryError};
@@ -278,6 +355,67 @@ mod tests {
         assert!(matches!(err, DiscoveryError::LibraryFoldersNotFound { .. }));
         assert!(err.to_string().contains("libraryfolders.vdf"));
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn games_path_accepts_library_apps_and_common_only() {
+        let root = temp_steam_root("games-path");
+        let apps = root.join("steamapps");
+        let common = apps.join("common");
+        let game = common.join("Example");
+        fs::create_dir_all(&game).unwrap();
+        for path in [&root, &apps, &common] {
+            assert_eq!(super::games_library_root(path), Some(root.as_path()));
+        }
+        assert_eq!(super::games_library_root(&game), None);
+        assert_eq!(super::games_library_root(&root.join("missing")), None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn manual_library_supplies_games_with_or_without_steam_library_list() {
+        use crate::settings::Settings;
+        use crate::steam::manifest::scan_installed_games;
+
+        let root = temp_steam_root("manual");
+        let extra = root.join("Games");
+        let apps = extra.join("steamapps");
+        let common = apps.join("common");
+        fs::create_dir_all(&common).unwrap();
+        fs::write(
+            apps.join("appmanifest_251570.acf"),
+            r#""AppState" { "appid" "251570" "name" "7 Days to Die" "installdir" "7 Days To Die" "StateFlags" "4" }"#,
+        ).unwrap();
+        let settings = Settings {
+            steam_path: Some(root.clone()),
+            games_path: Some(common.clone()),
+        };
+        let result = super::discover_for_settings(&settings).unwrap();
+        assert!(matches!(
+            result.warning,
+            Some(DiscoveryError::LibraryFoldersNotFound { .. })
+        ));
+        assert_eq!(result.libraries, std::slice::from_ref(&extra));
+        let games = scan_installed_games(&result.libraries);
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].name, "7 Days to Die");
+
+        for paths in [vec![root.as_path()], vec![root.as_path(), extra.as_path()]] {
+            write_library_folders_vdf(&root, &paths);
+            let result = super::discover_for_settings(&settings).unwrap();
+            assert!(result.warning.is_none());
+            assert_eq!(result.libraries, [extra.clone(), root.clone()]);
+        }
+        fs::remove_dir(&common).unwrap();
+        write_library_folders_vdf(&root, &[]);
+        let result = super::discover_for_settings(&settings).unwrap();
+        assert_eq!(result.libraries, std::slice::from_ref(&root));
+        assert!(matches!(
+            result.warning,
+            Some(DiscoveryError::GamesPathInvalid { .. })
+        ));
         let _ = fs::remove_dir_all(&root);
     }
 

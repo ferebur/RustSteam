@@ -1,0 +1,111 @@
+export global Theme {
+    out property <color> canvas: #101117;
+    out property <color> panel: #191b24;
+    out property <color> line: #2a2d39;
+    out property <color> text: #f5f6fa;
+    out property <color> muted: #a4a9bd;
+    out property <color> accent: #ff9059;
+}
+
+export component Action inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> primary;
+    in property <bool> green;
+    in property <bool> tab;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    callback clicked;
+    private property <color> ink: root.green ? #082619 : root.primary ? #25160f
+        : root.active ? Theme.accent : root.tab && !touch.has-hover ? Theme.muted : Theme.text;
+    height: 36px;
+    horizontal-stretch: 0;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: keys.has-focus ? (root.green ? #c4fada : Theme.accent)
+        : root.tab || root.primary || root.green ? transparent : #373b49;
+    background: root.green ? (touch.pressed ? #39b877 : touch.has-hover ? #81e7ac : #58d690)
+        : root.primary ? (touch.pressed ? #ed7744 : touch.has-hover ? #ffab7b : Theme.accent)
+        : touch.pressed ? #373a46 : root.active ? #ff90591b
+        : touch.has-hover ? #2b2e3b : root.tab ? transparent : #202330;
+    animate background { duration: 100ms; }
+    opacity: root.enabled ? 1 : 0.6;
+    accessible-role: button;
+    accessible-enabled: root.enabled;
+    accessible-label: root.label;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+
+    HorizontalLayout {
+        alignment: center;
+        cross-axis-alignment: center;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        if root.icon.width > 0 : Image {
+            source: root.icon;
+            colorize: root.ink;
+            width: 17px;
+            height: 17px;
+        }
+        Text {
+            text: root.label;
+            color: root.ink;
+            font-size: 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    keys := FocusScope {
+        width: 0px;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Space || event.text == Key.Return {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+export component Hint inherits Text {
+    color: Theme.muted;
+    font-size: 13px;
+    wrap: word-wrap;
+    vertical-alignment: center;
+}
+
+export component EmptyState inherits Rectangle {
+    in property <image> icon;
+    in property <string> message;
+    vertical-stretch: 1;
+    border-radius: 14px;
+    background: Theme.panel;
+    VerticalLayout {
+        alignment: center;
+        spacing: 16px;
+        padding: 18px;
+        Rectangle {
+            height: 48px;
+            width: 48px;
+            cross-axis-self-alignment: center;
+            background: #ff905918;
+            border-radius: 14px;
+            Image {
+                width: 23px;
+                height: 23px;
+                source: root.icon;
+                colorize: Theme.accent;
+            }
+        }
+        Hint {
+            text: root.message;
+            horizontal-alignment: center;
+        }
+    }
+}

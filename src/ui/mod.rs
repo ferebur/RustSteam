@@ -2,8 +2,8 @@
 //!
 //! The game and downloads lists are scanned in background threads so the UI
 //! thread stays responsive; the results are delivered back through
-//! [`slint::invoke_from_event_loop`]. The Settings section stores an optional
-//! Steam path override in a settings file, and every scan honours it. Search
+//! [`slint::invoke_from_event_loop`]. Every scan uses a snapshot of the
+//! Steam installation and optional games path settings. Search
 //! filtering and display formatting are thin presentation logic here; all
 //! Steam-specific logic lives in the `ruststeam` library crate.
 
@@ -11,14 +11,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use ruststeam::settings::Settings;
-use ruststeam::steam::discovery::{
-    discover_libraries, discover_library_folders_with, resolve_steam_root, DiscoveryError,
-};
+use ruststeam::steam::discovery::{discover_for_settings, games_library_root, DiscoveryError};
 use ruststeam::steam::downloads::{scan_active_downloads, ActiveDownload};
-use ruststeam::steam::launch::launch;
-use ruststeam::steam::manifest::{scan_installed_games, InstalledGame};
+use ruststeam::steam::launch::{launch, open_downloads, open_game_details, CHAT_MODE};
+use ruststeam::steam::manifest::{most_recent_game, scan_installed_games, InstalledGame};
 use ruststeam::steam::processes::running_app_id;
-use ruststeam::steam::status::{game_status, GameStatus as CoreGameStatus};
+use ruststeam::steam::status::{game_status, pending_updates, GameStatus as CoreGameStatus};
 
 slint::include_modules!();
 
@@ -27,20 +25,32 @@ const BYTES_PER_MB: u64 = 1_048_576;
 
 /// Builds the application, wires UI logic and runs the event loop.
 pub fn run() -> Result<(), slint::PlatformError> {
-    let app = AppWindow::new()?;
-    // Weak handle shared by every callback and background thread, so none of
-    // them keeps the window alive on its own.
-    let app_weak = app.as_weak();
+    let backend = slint::BackendSelector::new().backend_name("winit".into());
+    #[cfg(windows)]
+    let backend = backend.with_winit_window_attributes_hook(|attributes| {
+        use slint::winit_030::winit::platform::windows::{
+            IconExtWindows, WindowAttributesExtWindows,
+        };
+        use slint::winit_030::winit::window::Icon;
 
-    // Sidebar section switching.
-    {
-        let app_weak = app.as_weak();
-        app.on_nav_clicked(move |section| {
-            if let Some(app) = app_weak.upgrade() {
-                app.set_active_section(section);
+        // Windows substitutes a generic caption icon when the small icon is unset.
+        // Keep the large taskbar icon from the executable's first resource.
+        match (
+            Icon::from_rgba(vec![0; 16 * 16 * 4], 16, 16),
+            Icon::from_resource(1, None),
+        ) {
+            (Ok(blank), Ok(logo)) => attributes
+                .with_window_icon(Some(blank))
+                .with_taskbar_icon(Some(logo)),
+            (Err(err), _) | (_, Err(err)) => {
+                ruststeam::log::log_error(&format!("Не удалось настроить значки окна: {err}"));
+                attributes
             }
-        });
-    }
+        }
+    });
+    backend.select()?;
+    let app = AppWindow::new()?;
+    crate::chat::wire(&app);
 
     // Clicking a game row launches it through the steam:// protocol. The
     // outcome is fire-and-forget; a failure is shown as a status hint.
@@ -57,34 +67,39 @@ pub fn run() -> Result<(), slint::PlatformError> {
             if let Err(message) = outcome {
                 ruststeam::log::log_error(&message);
                 app.set_status_hint(message.into());
+            } else {
+                app.set_status_hint(Default::default());
             }
         });
     }
 
-    // Settings file: loaded once at startup, persisted on every change. A
-    // load failure is not fatal — the app falls back to automatic detection
-    // and says so in the hint.
-    let settings_path = settings_file_path();
-    let (settings, load_error) = match Settings::load(&settings_path) {
-        Ok(settings) => (settings, None),
-        Err(err) => (Settings::default(), Some(err)),
-    };
-    if let Some(err) = load_error {
-        let message = format!("Не удалось прочитать настройки: {err}. Действует автопоиск Steam.");
-        ruststeam::log::log_error(&message);
-        app.set_settings_hint(message.into());
+    {
+        let weak = app.as_weak();
+        app.on_update_clicked(move |app_id| {
+            let Some(app) = weak.upgrade() else { return };
+            let handle = weak.clone();
+            if let Err(err) = std::thread::Builder::new().spawn(move || {
+                let result = u32::try_from(app_id)
+                    .map_err(|_| "Некорректный идентификатор игры.".to_string())
+                    .and_then(|id| open_game_details(id).map_err(|err| err.to_string()));
+                let hint = match result {
+                    Ok(()) => "Нажмите «Обновить» на странице игры в Steam.".to_string(),
+                    Err(message) => message,
+                };
+                if let Err(err) = slint::invoke_from_event_loop(move || {
+                    if let Some(app) = handle.upgrade() {
+                        app.set_status_hint(hint.into());
+                    }
+                }) {
+                    ruststeam::log::log_error(&err.to_string());
+                }
+            }) {
+                app.set_status_hint(format!("Не удалось открыть Steam: {err}").into());
+            }
+        });
     }
-    // Current Steam path override, shared between the callbacks and the scan
-    // threads (each thread gets a snapshot).
-    app.set_steam_path_text(
-        settings
-            .steam_path
-            .as_ref()
-            .map(|path| path.display().to_string())
-            .unwrap_or_default()
-            .into(),
-    );
-    let steam_override: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(settings.steam_path));
+
+    let settings = Arc::new(Mutex::new(Settings::default()));
 
     // The full, unfiltered game list with the status badges baked in, shared
     // between the search callback and the scan-result handler. A Mutex
@@ -92,7 +107,42 @@ pub fn run() -> Result<(), slint::PlatformError> {
     // through the event loop.
     let all_games: Arc<Mutex<Vec<GameEntry>>> = Arc::new(Mutex::new(Vec::new()));
 
-    // Search re-filters the list by game name or app id.
+    // Re-selecting a tab also requests a fresh snapshot, without idle polling.
+    {
+        let app_weak = app.as_weak();
+        let all_games = Arc::clone(&all_games);
+        let settings = Arc::clone(&settings);
+        app.on_nav_clicked(move |section| {
+            let Some(app) = app_weak.upgrade() else {
+                return;
+            };
+            app.set_active_section(section);
+            if app.get_settings_busy() {
+                return;
+            }
+            match section {
+                Section::Library if !app.get_library_busy() => {
+                    refresh_library(&app_weak, &all_games, &settings, LibraryAction::Refresh);
+                }
+                Section::Downloads => refresh_downloads(&app, &settings),
+                _ => {}
+            }
+        });
+    }
+
+    {
+        let weak = app.as_weak();
+        let all_games = Arc::clone(&all_games);
+        let settings = Arc::clone(&settings);
+        app.on_update_all_clicked(move || {
+            let Some(app) = weak.upgrade() else { return };
+            if !app.get_library_busy() && !app.get_settings_busy() {
+                refresh_library(&weak, &all_games, &settings, LibraryAction::OpenDownloads);
+            }
+        });
+    }
+
+    // Search only matches game titles.
     {
         let app_weak = app.as_weak();
         let all_games = Arc::clone(&all_games);
@@ -106,88 +156,158 @@ pub fn run() -> Result<(), slint::PlatformError> {
     // The downloads toolbar button rescans the active downloads.
     {
         let app_weak = app.as_weak();
-        let steam_override = Arc::clone(&steam_override);
+        let settings = Arc::clone(&settings);
         app.on_downloads_refresh_requested(move || {
             if let Some(app) = app_weak.upgrade() {
-                refresh_downloads(&app, &steam_override);
+                refresh_downloads(&app, &settings);
             }
         });
     }
 
-    // Settings: applying an override validates it, persists it and rescans
-    // the libraries (and then the downloads) so the new Steam root takes
-    // effect immediately.
     {
-        let app_weak = app.as_weak();
+        let weak = app.as_weak();
         let all_games = Arc::clone(&all_games);
-        let steam_override = Arc::clone(&steam_override);
-        let settings_path = settings_path.clone();
-        app.on_steam_apply_requested(move |path_text| {
-            let Some(app) = app_weak.upgrade() else {
-                return;
-            };
-            let text = path_text.trim().to_string();
-            if text.is_empty() {
-                app.set_settings_hint("Введите путь к Steam или нажмите «Сбросить».".into());
-                return;
-            }
-            let path = PathBuf::from(&text);
-            if !Settings::looks_like_steam_root(&path) {
-                app.set_settings_hint(
-                    format!("Каталог {text} не похож на Steam: нет подпапки steamapps.").into(),
+        let settings = Arc::clone(&settings);
+        app.on_path_requested(move |field, input, reset| {
+            let Some(app) = weak.upgrade() else { return };
+            if !app.get_settings_busy() {
+                sync_settings(
+                    &app,
+                    &all_games,
+                    &settings,
+                    Some((field, input.to_string(), reset)),
                 );
-                return;
             }
-            if let Err(err) = (Settings {
-                steam_path: Some(path.clone()),
-            })
-            .save(&settings_path)
-            {
-                let message = format!("Не удалось сохранить настройки: {err}.");
-                ruststeam::log::log_error(&message);
-                app.set_settings_hint(message.into());
-                return;
-            }
-            *lock_override(&steam_override) = Some(path);
-            app.set_settings_hint("Настройки сохранены. Пересканирование библиотек…".into());
-            refresh_library(&app_weak, &all_games, &steam_override);
         });
     }
 
-    // Settings: resetting clears the override and returns to automatic
-    // detection.
+    sync_settings(&app, &all_games, &settings, None);
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == CHAT_MODE)
     {
-        let app_weak = app.as_weak();
-        let all_games = Arc::clone(&all_games);
-        let steam_override = Arc::clone(&steam_override);
-        let settings_path = settings_path.clone();
-        app.on_steam_reset_requested(move || {
-            let Some(app) = app_weak.upgrade() else {
-                return;
-            };
-            match Settings::default().save(&settings_path) {
-                Ok(()) => {
-                    *lock_override(&steam_override) = None;
-                    app.set_steam_path_text("".into());
-                    app.set_settings_hint(
-                        "Переопределение сброшено. Ищем Steam автоматически…".into(),
-                    );
-                    refresh_library(&app_weak, &all_games, &steam_override);
-                }
-                Err(err) => {
-                    let message = format!("Не удалось сохранить настройки: {err}.");
-                    ruststeam::log::log_error(&message);
+        app.set_friends_open(true);
+    }
+    app.run()
+}
+
+type SharedSettings = Arc<Mutex<Settings>>;
+
+/// Load on startup or persist one path. Only one operation may be in flight.
+fn sync_settings(
+    app: &AppWindow,
+    all_games: &Arc<Mutex<Vec<GameEntry>>>,
+    settings: &SharedSettings,
+    change: Option<(PathSetting, String, bool)>,
+) {
+    app.set_settings_busy(true);
+    let weak = app.as_weak();
+    let settings = Arc::clone(settings);
+    let all_games = Arc::clone(all_games);
+    let mut next = lock_settings(&settings).clone();
+    if let Err(err) = std::thread::Builder::new().spawn(move || {
+        let file = settings_file_path();
+        let field = change.as_ref().map(|(field, ..)| *field);
+        let result = match change {
+            None => Settings::load(&file).map_err(|err| {
+                format!("Не удалось прочитать настройки: {err}. Действует автопоиск.")
+            }),
+            Some((field, text, reset)) => update_path(&mut next, field, &text, reset)
+                .and_then(|()| {
+                    next.save(&file)
+                        .map_err(|err| format!("Не удалось сохранить настройки: {err}"))
+                })
+                .map(|()| next),
+        };
+        if let Err(message) = &result {
+            ruststeam::log::log_error(message);
+        }
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(app) = weak.upgrade() else { return };
+            app.set_settings_busy(false);
+            let rescan = field.is_none() || result.is_ok();
+            match result {
+                Ok(next) => {
+                    // Preserve any unsaved text in the other field.
+                    if field != Some(PathSetting::Games) {
+                        app.set_steam_path_text(path_text(next.steam_path.as_deref()));
+                    }
+                    if field != Some(PathSetting::Steam) {
+                        app.set_games_path_text(path_text(next.games_path.as_deref()));
+                    }
+                    let message = match field {
+                        None => "",
+                        Some(PathSetting::Steam) if next.steam_path.is_none() => {
+                            "Включён автоматический поиск Steam."
+                        }
+                        Some(PathSetting::Games) if next.games_path.is_none() => {
+                            "Игры ищутся по списку библиотек Steam."
+                        }
+                        Some(PathSetting::Steam) => "Каталог Steam сохранён.",
+                        Some(PathSetting::Games) => "Каталог игр сохранён.",
+                    };
                     app.set_settings_hint(message.into());
+                    *lock_settings(&settings) = next;
                 }
+                Err(message) => app.set_settings_hint(message.into()),
+            }
+            if rescan || app.get_active_section() == Section::Library {
+                refresh_library(
+                    &app.as_weak(),
+                    &all_games,
+                    &settings,
+                    LibraryAction::Refresh,
+                );
+            }
+            if app.get_active_section() == Section::Downloads {
+                refresh_downloads(&app, &settings);
             }
         });
+    }) {
+        app.set_settings_busy(false);
+        app.set_settings_hint(format!("Не удалось запустить обработку настроек: {err}").into());
     }
+}
 
-    // Initial scan of the libraries; its result also starts the first
-    // downloads scan.
-    refresh_library(&app_weak, &all_games, &steam_override);
+fn update_path(
+    settings: &mut Settings,
+    field: PathSetting,
+    input: &str,
+    reset: bool,
+) -> Result<(), String> {
+    let path = if reset {
+        None
+    } else {
+        let input = input.trim();
+        let input = input
+            .strip_prefix('"')
+            .and_then(|path| path.strip_suffix('"'))
+            .unwrap_or(input);
+        if input.is_empty() {
+            return Err("Введите путь или нажмите «Сбросить».".into());
+        }
+        let path = PathBuf::from(input);
+        match field {
+            PathSetting::Steam if !Settings::looks_like_steam_root(&path) => {
+                return Err("В каталоге Steam должна быть папка steamapps.".into());
+            }
+            PathSetting::Games if games_library_root(&path).is_none() => {
+                return Err("Укажите полный путь к библиотеке Steam, папке steamapps или steamapps\\common.".into());
+            }
+            _ => {}
+        }
+        Some(path)
+    };
+    match field {
+        PathSetting::Steam => settings.steam_path = path,
+        PathSetting::Games => settings.games_path = path,
+    }
+    Ok(())
+}
 
-    app.run()
+fn path_text(path: Option<&std::path::Path>) -> slint::SharedString {
+    path.map(|path| path.to_string_lossy().as_ref().into())
+        .unwrap_or_default()
 }
 
 /// Locks the shared game list, recovering from poisoning: the list is only
@@ -197,12 +317,9 @@ fn lock_games(all_games: &Mutex<Vec<GameEntry>>) -> std::sync::MutexGuard<'_, Ve
     all_games.lock().unwrap_or_else(|err| err.into_inner())
 }
 
-/// Locks the shared Steam path override, recovering from poisoning like
-/// [`lock_games`].
-fn lock_override(
-    steam_override: &Mutex<Option<PathBuf>>,
-) -> std::sync::MutexGuard<'_, Option<PathBuf>> {
-    steam_override.lock().unwrap_or_else(|err| err.into_inner())
+/// The UI replaces the complete settings snapshot after a successful save.
+fn lock_settings(settings: &Mutex<Settings>) -> std::sync::MutexGuard<'_, Settings> {
+    settings.lock().unwrap_or_else(|err| err.into_inner())
 }
 
 /// Path of the settings file: `%APPDATA%\RustSteam\settings.ini`, with a
@@ -228,13 +345,19 @@ fn show_filtered_games(app: &AppWindow, all_games: &Mutex<Vec<GameEntry>>, query
     app.set_game_entries(slint::ModelRc::new(slint::VecModel::from(visible)));
 }
 
-/// Whether `game` matches the trimmed, lowercased `query`: an empty query
-/// matches everything, otherwise the query must occur in the game name or in
-/// the app id.
+/// The query is already trimmed and lowercased by the caller.
 fn matches_query(game: &GameEntry, query: &str) -> bool {
-    query.is_empty()
-        || game.name.to_lowercase().contains(query)
-        || game.app_id.to_string().contains(query)
+    query.is_empty() || game.name.to_lowercase().contains(query)
+}
+
+/// Use up to two Unicode initials without allocating an uppercase title.
+fn initials(name: &str) -> slint::SharedString {
+    name.split_whitespace()
+        .filter_map(|word| word.chars().find(|c| c.is_alphanumeric()))
+        .flat_map(char::to_uppercase)
+        .take(2)
+        .collect::<String>()
+        .into()
 }
 
 /// Maps an installed game to its display representation. The status badge
@@ -246,6 +369,8 @@ fn to_game_entry(game: &InstalledGame, running_app_id: Option<u32>, now_unix: u6
         name: game.name.clone().into(),
         app_id: game.app_id as i32,
         size_text: format_size(game.size_on_disk).into(),
+        initials: initials(&game.name),
+        progress: 0,
         status: badge_status(game_status(
             game.app_id,
             game.state_flags,
@@ -266,26 +391,37 @@ fn badge_status(status: CoreGameStatus) -> GameStatus {
     }
 }
 
+enum LibraryAction {
+    Refresh,
+    OpenDownloads,
+}
+
 /// Scans all libraries for the installed games in a background thread,
 /// honouring the Steam path override, and pushes the result into the UI
-/// model. The resolved Steam root is shown in the Settings section; after a
-/// successful scan the downloads are refreshed too, since the game names
-/// come from this list.
+/// model. The resolved Steam root is shown in the Settings section.
 fn refresh_library(
     app: &slint::Weak<AppWindow>,
     all_games: &Arc<Mutex<Vec<GameEntry>>>,
-    steam_override: &Arc<Mutex<Option<PathBuf>>>,
+    settings: &SharedSettings,
+    action: LibraryAction,
 ) {
+    let Some(window) = app.upgrade() else {
+        return;
+    };
+    window.set_library_busy(true);
     let app = app.clone();
     let all_games = Arc::clone(all_games);
-    let steam_override = Arc::clone(steam_override);
-    // Snapshot the override; the scan thread never touches the shared state.
-    let override_root = lock_override(&steam_override).clone();
+    let settings = Arc::clone(settings);
+    let snapshot = lock_settings(&settings).clone();
     std::thread::spawn(move || {
-        let scanned = resolve_steam_root(override_root.as_deref())
-            .and_then(|root| discover_libraries(&root).map(|libraries| (root, libraries)))
-            .map(|(root, libraries)| {
-                let games = scan_installed_games(&libraries);
+        let downloads = match action {
+            LibraryAction::Refresh => None,
+            LibraryAction::OpenDownloads => Some(open_downloads()),
+        };
+        let scanned = discover_for_settings(&snapshot)
+            .inspect_err(|err| ruststeam::log::log_error(&format!("Не удалось найти игры: {err}")))
+            .map(|folders| {
+                let games = scan_installed_games(&folders.libraries);
                 // One registry read and one timestamp for the whole list,
                 // taken after the manifest scan so the status is as fresh as
                 // possible.
@@ -294,7 +430,8 @@ fn refresh_library(
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|since_epoch| since_epoch.as_secs())
                     .unwrap_or(0);
-                (root, games, running_app_id, now_unix)
+                let pending = pending_updates(&games, running_app_id);
+                (folders, games, running_app_id, now_unix, pending)
             });
         // Deliver the result to the UI thread. An error here means the
         // event loop is already gone, i.e. the app is shutting down.
@@ -302,9 +439,46 @@ fn refresh_library(
             let Some(app) = app.upgrade() else {
                 return;
             };
+            if *lock_settings(&settings) != snapshot {
+                return;
+            }
+            app.set_library_busy(false);
+            app.set_games_root_text(match snapshot.games_path.as_deref() {
+                Some(path) => path_text(Some(path)),
+                None => "Поиск по библиотекам Steam".into(),
+            });
+            if let Some(result) = downloads {
+                app.set_status_hint(match result {
+                    Ok(()) => "Подтвердите обновления в разделе «Загрузки» Steam.".into(),
+                    Err(err) => err.to_string().into(),
+                });
+            }
+            if scanned.is_err() {
+                app.set_pending_updates(-1);
+                lock_games(&all_games).clear();
+                app.set_game_entries(slint::ModelRc::default());
+                app.set_featured_game(GameEntry::default());
+                app.set_steam_root_text("Не удалось определить каталог Steam.".into());
+            }
             match scanned {
-                Ok((root, games, running_app_id, now_unix)) => {
-                    app.set_steam_root_text(root.display().to_string().into());
+                Ok((folders, games, running_app_id, now_unix, pending)) => {
+                    app.set_pending_updates(i32::try_from(pending).unwrap_or(i32::MAX));
+                    app.set_steam_root_text(path_text(folders.steam_root.as_deref()));
+                    match folders.warning {
+                        Some(DiscoveryError::GamesPathInvalid { .. }) => {
+                            app.set_games_root_text("Каталог недоступен. Используются библиотеки Steam.".into());
+                        }
+                        Some(_) => app.set_steam_root_text("Список библиотек Steam недоступен. Поиск только в указанном каталоге игр.".into()),
+                        None => {}
+                    }
+                    let recent = most_recent_game(&games);
+                    app.set_has_recent(recent.is_some());
+                    app.set_featured_game(
+                        recent
+                            .or_else(|| games.first())
+                            .map(|game| to_game_entry(game, running_app_id, now_unix))
+                            .unwrap_or_default(),
+                    );
                     *lock_games(&all_games) = games
                         .iter()
                         .map(|game| to_game_entry(game, running_app_id, now_unix))
@@ -317,18 +491,13 @@ fn refresh_library(
                     show_filtered_games(&app, &all_games, &app.get_search_text());
                 }
                 Err(DiscoveryError::SteamNotFound) => {
-                    ruststeam::log::log_error("Steam не найден на этом компьютере.");
                     app.set_library_hint("Steam не найден на этом компьютере.".into());
                 }
                 Err(err) => {
                     let message = format!("Не удалось найти игры: {err}");
-                    ruststeam::log::log_error(&message);
                     app.set_library_hint(message.into());
                 }
             }
-            // Start the downloads scan; it reads the download state from the
-            // manifests, so it does not depend on the installed-games list.
-            refresh_downloads(&app, &steam_override);
         });
     });
 }
@@ -337,20 +506,36 @@ fn refresh_library(
 /// pushes the result into the UI model. The name and the progress come from
 /// the game's manifest, so the rows are correct even for games that are not
 /// installed yet.
-fn refresh_downloads(app: &AppWindow, steam_override: &Arc<Mutex<Option<PathBuf>>>) {
+fn refresh_downloads(app: &AppWindow, settings: &SharedSettings) {
+    if app.get_downloads_busy() || app.get_settings_busy() {
+        return;
+    }
+    app.set_downloads_busy(true);
     let app = app.as_weak();
-    let steam_override = Arc::clone(steam_override);
-    // Snapshot the override; the scan thread never touches the shared state.
-    let override_root = lock_override(&steam_override).clone();
+    let settings = Arc::clone(settings);
+    let snapshot = lock_settings(&settings).clone();
     std::thread::spawn(move || {
-        let scanned = discover_library_folders_with(override_root.as_deref())
-            .map(|libraries| scan_active_downloads(&libraries));
+        let scanned = discover_for_settings(&snapshot)
+            .inspect_err(|err| {
+                ruststeam::log::log_error(&format!("Не удалось проверить загрузки: {err}"))
+            })
+            .map(|folders| scan_active_downloads(&folders.libraries));
         // Deliver the result to the UI thread. An error here means the
         // event loop is already gone, i.e. the app is shutting down.
         let _ = slint::invoke_from_event_loop(move || {
             let Some(app) = app.upgrade() else {
                 return;
             };
+            app.set_downloads_busy(false);
+            if *lock_settings(&settings) != snapshot {
+                if matches!(app.get_active_section(), Section::Downloads) {
+                    refresh_downloads(&app, &settings);
+                }
+                return;
+            }
+            if scanned.is_err() {
+                app.set_download_entries(slint::ModelRc::default());
+            }
             match scanned {
                 Ok(downloads) => {
                     let entries: Vec<GameEntry> = downloads.iter().map(to_download_entry).collect();
@@ -362,12 +547,10 @@ fn refresh_downloads(app: &AppWindow, steam_override: &Arc<Mutex<Option<PathBuf>
                     });
                 }
                 Err(DiscoveryError::SteamNotFound) => {
-                    ruststeam::log::log_error("Steam не найден на этом компьютере.");
                     app.set_downloads_hint("Steam не найден на этом компьютере.".into());
                 }
                 Err(err) => {
                     let message = format!("Не удалось проверить загрузки: {err}");
-                    ruststeam::log::log_error(&message);
                     app.set_downloads_hint(message.into());
                 }
             }
@@ -382,24 +565,24 @@ fn to_download_entry(download: &ActiveDownload) -> GameEntry {
     GameEntry {
         name: download.name.clone().into(),
         app_id: download.app_id as i32,
-        size_text: format_progress(download.downloaded_bytes, download.total_bytes).into(),
+        size_text: format!(
+            "{} из {}",
+            format_size(download.downloaded_bytes),
+            format_size(download.total_bytes)
+        )
+        .into(),
+        initials: initials(&download.name),
+        progress: progress_percent(download.downloaded_bytes, download.total_bytes),
         status: GameStatus::Installed,
     }
 }
 
-/// Formats download progress as `1.0 GB из 4.0 GB (25%)`.
-fn format_progress(downloaded: u64, total: u64) -> String {
-    let percent = downloaded
-        .saturating_mul(100)
-        .checked_div(total)
+/// Use one bounded value for both the label and the progress bar.
+fn progress_percent(downloaded: u64, total: u64) -> i32 {
+    (u128::from(downloaded) * 100)
+        .checked_div(u128::from(total))
         .unwrap_or(0)
-        .min(100);
-    format!(
-        "{} из {} ({}%)",
-        format_size(downloaded),
-        format_size(total),
-        percent
-    )
+        .min(100) as i32
 }
 
 /// Formats a byte count as a short human-readable string, e.g. `45.2 GB`.
@@ -419,8 +602,8 @@ fn format_size(bytes: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        badge_status, format_progress, format_size, matches_query, to_download_entry,
-        to_game_entry, GameEntry, GameStatus, BYTES_PER_MB,
+        badge_status, format_size, initials, matches_query, progress_percent, to_download_entry,
+        to_game_entry, update_path, GameEntry, GameStatus, PathSetting, Settings, BYTES_PER_MB,
     };
     use ruststeam::steam::downloads::ActiveDownload;
     use ruststeam::steam::manifest::InstalledGame;
@@ -441,17 +624,66 @@ mod tests {
     }
 
     #[test]
-    fn matches_by_name_or_app_id() {
+    fn tile_initials_support_unicode_and_punctuation() {
+        assert_eq!(initials("  ночной   поезд II "), "НП");
+        assert_eq!(initials("Portal"), "P");
+        assert_eq!(initials("Half-Life 2"), "H2");
+        assert_eq!(initials("..."), "");
+    }
+
+    #[test]
+    fn matches_only_the_title_including_digits() {
         let game = GameEntry {
-            name: "Team Fortress 2".into(),
-            app_id: 440,
-            size_text: "45.2 GB".into(),
-            status: GameStatus::Installed,
+            name: "7 Days to Die".into(),
+            app_id: 251570,
+            ..Default::default()
         };
         assert!(matches_query(&game, ""));
-        assert!(matches_query(&game, "team"));
-        assert!(matches_query(&game, "440"));
-        assert!(!matches_query(&game, "dota"));
+        assert!(matches_query(&game, "days to"));
+        assert!(matches_query(&game, "7"));
+        assert!(!matches_query(&game, "251570"));
+        assert!(!matches_query(&game, "251"));
+    }
+
+    #[test]
+    fn applying_and_resetting_a_directory_only_changes_the_selected_setting() {
+        let root = std::env::temp_dir().join(format!("ruststeam-ui-paths-{}", std::process::id()));
+        std::fs::create_dir(&root).unwrap();
+        let library = root.join("My Games");
+        let common = library.join("steamapps").join("common");
+        std::fs::create_dir_all(&common).unwrap();
+        let steam = root.join("Steam");
+        std::fs::create_dir_all(steam.join("steamapps")).unwrap();
+        let mut settings = Settings::default();
+        update_path(
+            &mut settings,
+            PathSetting::Steam,
+            &steam.to_string_lossy(),
+            false,
+        )
+        .unwrap();
+        let pasted = format!("  \"{}\" ", common.display());
+        update_path(&mut settings, PathSetting::Games, &pasted, false).unwrap();
+        assert_eq!(settings.games_path.as_ref(), Some(&common));
+        assert_eq!(settings.steam_path.as_ref(), Some(&steam));
+
+        assert!(update_path(&mut settings, PathSetting::Games, "", false).is_err());
+        assert!(update_path(
+            &mut settings,
+            PathSetting::Games,
+            &root.to_string_lossy(),
+            false
+        )
+        .is_err());
+        assert_eq!(settings.games_path.as_ref(), Some(&common));
+        update_path(&mut settings, PathSetting::Games, "", true).unwrap();
+        assert_eq!(settings.games_path, None);
+        assert_eq!(settings.steam_path.as_ref(), Some(&steam));
+        update_path(&mut settings, PathSetting::Games, &pasted, false).unwrap();
+        update_path(&mut settings, PathSetting::Steam, "", true).unwrap();
+        assert_eq!(settings.steam_path, None);
+        assert_eq!(settings.games_path.as_ref(), Some(&common));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -466,20 +698,21 @@ mod tests {
         let entry = to_download_entry(&download);
         assert_eq!(entry.name.as_str(), "Counter-Strike 2");
         assert_eq!(entry.app_id, 730);
-        assert_eq!(entry.size_text.as_str(), "1.0 GB из 4.0 GB (25%)");
+        assert_eq!(entry.size_text.as_str(), "1.0 GB из 4.0 GB");
+        assert_eq!(entry.progress, 25);
         // Downloads are listed without badges; the status stays neutral.
         assert!(matches!(entry.status, GameStatus::Installed));
     }
 
     #[test]
     fn progress_is_clamped_and_handles_unknown_total() {
-        assert_eq!(format_progress(0, 0), "0 KB из 0 KB (0%)");
+        assert_eq!(progress_percent(0, 0), 0);
         assert_eq!(
-            format_progress(512 * BYTES_PER_MB, 1024 * BYTES_PER_MB),
-            "512 MB из 1.0 GB (50%)"
+            progress_percent(512 * BYTES_PER_MB, 1024 * BYTES_PER_MB),
+            50
         );
-        // A downloaded count above the reported total never exceeds 100%.
-        assert_eq!(format_progress(2_048, 1_024), "2 KB из 1 KB (100%)");
+        assert_eq!(progress_percent(2_048, 1_024), 100);
+        assert_eq!(progress_percent(u64::MAX, u64::MAX), 100);
     }
 
     /// Builds an installed game with the given `StateFlags` and
@@ -496,6 +729,21 @@ mod tests {
             state_flags,
             last_updated,
         }
+    }
+
+    #[test]
+    fn pending_count_uses_all_games_but_skips_running_and_existing_jobs() {
+        let games: Vec<_> = [6, 6, 6, 4, 262, 518, 1030]
+            .into_iter()
+            .enumerate()
+            .map(|(index, flags)| InstalledGame {
+                app_id: index as u32 + 1,
+                ..installed_game(flags, NOW)
+            })
+            .collect();
+        assert_eq!(super::pending_updates(&games, Some(1)), 2);
+        assert_eq!(super::pending_updates(&games, None), 3);
+        assert_eq!(super::pending_updates(&games[3..], None), 0);
     }
 
     #[test]
@@ -542,6 +790,29 @@ mod tests {
         assert!(matches!(
             to_game_entry(&updating, None, NOW).status,
             GameStatus::NeedsUpdate
+        ));
+    }
+
+    #[test]
+    fn completed_update_replaces_pending_badge_on_rescan() {
+        let mut game = installed_game(6, NOW - 100_000);
+        game.app_id = 570;
+        game.name = "Dota 2".into();
+        game.bytes_to_download = 1024;
+        assert!(matches!(
+            to_game_entry(&game, None, NOW).status,
+            GameStatus::NeedsUpdate
+        ));
+
+        game.state_flags = 4;
+        game.last_updated = NOW;
+        assert!(matches!(
+            to_game_entry(&game, None, NOW).status,
+            GameStatus::Updated
+        ));
+        assert!(matches!(
+            to_game_entry(&game, None, NOW + 7200).status,
+            GameStatus::Installed
         ));
     }
 

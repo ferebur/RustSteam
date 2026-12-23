@@ -2,8 +2,7 @@
 //!
 //! Settings live in a tiny key=value file (default location:
 //! `%APPDATA%\RustSteam\settings.ini`) so the app needs no configuration
-//! framework. The only setting so far is the optional Steam path override
-//! used by the Settings section; automatic detection stays the default.
+//! framework. Both paths are optional and can be reset independently.
 
 use std::fs;
 use std::io;
@@ -11,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 /// Key of the Steam path override in the settings file.
 const STEAM_PATH_KEY: &str = "steam_path";
+const GAMES_PATH_KEY: &str = "games_path";
 
 /// Application settings, loaded from and saved to a settings file.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -18,6 +18,8 @@ pub struct Settings {
     /// User-specified Steam root. `None` means "detect automatically"
     /// (registry first, then the default install directory).
     pub steam_path: Option<PathBuf>,
+    /// Additional Steam library, its steamapps folder or steamapps\common.
+    pub games_path: Option<PathBuf>,
 }
 
 impl Settings {
@@ -25,7 +27,7 @@ impl Settings {
     ///
     /// A missing file is not an error: it means "no settings saved yet", so
     /// the defaults are returned. Comments (`#...`) and unknown keys are
-    /// ignored; only [`STEAM_PATH_KEY`] carries meaning.
+    /// ignored. Older files without a games path keep automatic discovery.
     pub fn load(path: &Path) -> io::Result<Settings> {
         let content = match fs::read_to_string(path) {
             Ok(content) => content,
@@ -38,16 +40,15 @@ impl Settings {
         let mut settings = Settings::default();
         for line in content.lines() {
             let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
+            let Some((key, value)) = line.split_once('=') else {
                 continue;
-            }
-            if let Some(value) = line.strip_prefix(&format!("{STEAM_PATH_KEY}=")) {
-                let value = value.trim();
-                settings.steam_path = if value.is_empty() {
-                    None
-                } else {
-                    Some(PathBuf::from(value))
-                };
+            };
+            let value = value.trim();
+            let path = || (!value.is_empty()).then(|| PathBuf::from(value));
+            match key {
+                STEAM_PATH_KEY => settings.steam_path = path(),
+                GAMES_PATH_KEY => settings.games_path = path(),
+                _ => {}
             }
         }
         Ok(settings)
@@ -63,11 +64,16 @@ impl Settings {
         }
         let steam_path = self
             .steam_path
-            .as_ref()
-            .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_default();
+            .as_deref()
+            .unwrap_or(Path::new(""))
+            .display();
+        let games_path = self
+            .games_path
+            .as_deref()
+            .unwrap_or(Path::new(""))
+            .display();
         let content = format!(
-            "# RustSteam settings, generated automatically.\n{STEAM_PATH_KEY}={steam_path}\n"
+            "# RustSteam settings, generated automatically.\n{STEAM_PATH_KEY}={steam_path}\n{GAMES_PATH_KEY}={games_path}\n"
         );
         fs::write(path, content)
     }
@@ -115,15 +121,22 @@ mod tests {
     }
 
     #[test]
-    fn roundtrips_the_steam_override() {
+    fn paths_roundtrip_and_reset_independently() {
         let path = temp_settings_path("roundtrip");
-        let settings = Settings {
-            steam_path: Some(PathBuf::from(r"C:\Steam")),
-        };
+        fs::write(&path, "steam_path=C:\\Steam\n").unwrap();
+        let mut settings = Settings::load(&path).unwrap();
+        assert_eq!(settings.steam_path, Some(PathBuf::from(r"C:\Steam")));
+        assert_eq!(settings.games_path, None);
 
+        settings.games_path = Some(PathBuf::from(r"D:\Мои игры=Steam\steamapps\common"));
         settings.save(&path).unwrap();
-
         assert_eq!(Settings::load(&path).unwrap(), settings);
+        settings.steam_path = None;
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).unwrap(), settings);
+        settings.games_path = None;
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).unwrap(), Settings::default());
         let _ = fs::remove_file(&path);
     }
 
@@ -163,6 +176,7 @@ mod tests {
 
         Settings {
             steam_path: Some(PathBuf::from(r"C:\Steam")),
+            ..Settings::default()
         }
         .save(&path)
         .unwrap();

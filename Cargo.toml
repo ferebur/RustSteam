@@ -6,10 +6,11 @@ description = "Lightweight gaming client for Windows"
 build = "build.rs"
 
 [dependencies]
-slint = "1.19"
+slint = { version = "~1.19", features = ["unstable-winit-030"] }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
+wry = { version = "0.58.2", default-features = false, features = ["os-webview"] }
 
 [build-dependencies]
 slint-build = "1.19"

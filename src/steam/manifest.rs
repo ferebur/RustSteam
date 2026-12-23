@@ -93,6 +93,15 @@ pub struct InstalledGame {
     pub last_updated: u64,
 }
 
+/// Returns the most recently played installed game. Steam uses zero when
+/// there is no play history. Missing timestamps carry the same meaning.
+pub fn most_recent_game(games: &[InstalledGame]) -> Option<&InstalledGame> {
+    games
+        .iter()
+        .filter(|game| game.last_played.is_some_and(|time| time > 0))
+        .max_by_key(|game| game.last_played)
+}
+
 /// Parses the content of an `appmanifest_*.acf` file.
 ///
 /// Reads the `"AppState"` object and extracts `appid`, `name`, `installdir`,
@@ -264,7 +273,7 @@ fn skip_object(tokens: &[Token], pos: &mut usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_app_manifest, scan_installed_games, AppManifest};
+    use super::{most_recent_game, parse_app_manifest, scan_installed_games, AppManifest};
     use crate::steam::library::ParseError;
     use std::fs;
     use std::path::Path;
@@ -376,7 +385,7 @@ mod tests {
         )
         .unwrap();
 
-        let games = scan_installed_games(std::slice::from_ref(&root));
+        let mut games = scan_installed_games(std::slice::from_ref(&root));
 
         let found: Vec<(u32, &str, u64, u32, &Path)> = games
             .iter()
@@ -397,6 +406,15 @@ mod tests {
                 (440, "Team Fortress 2", 1024, 4, root.as_path()),
             ]
         );
+
+        assert!(most_recent_game(&[]).is_none());
+        games[0].last_played = Some(0);
+        assert!(most_recent_game(&games).is_none());
+        games[0].last_played = Some(200);
+        games[1].last_played = Some(100);
+        assert_eq!(most_recent_game(&games), Some(&games[0]));
+        games[1].last_played = Some(300);
+        assert_eq!(most_recent_game(&games), Some(&games[1]));
 
         let _ = fs::remove_dir_all(&root);
     }

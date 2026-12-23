@@ -1,25 +1,23 @@
-// RustSteam — dark window with orange accents, inspired by the Steam launcher.
-//
-// Palette (black + orange instead of Steam's black + blue):
-//   window/content background  #131316
-//   sidebar background         #0d0d10
-//   glass header               #17171ab3 + backdrop-blur over the content
-//   hover surface              #1d1d23 (rows) / #ffffff12 (nav items)
-//   neutral surface            #1e1e24 / #26262c (hover)
-//   separators                 #24242a / #2a2a30 (under the glass header)
-//   text primary/secondary/dim #f2f2f4 / #9b9ba3 / #6c6c74
-//   accent                     #ff7b1c (hover #ff9346, tint #ff7b1c22)
-//
-// Motion ("liquid glass"): the nav pill glides between sections, hovers and
-// active tints cross-fade, and the header is translucent glass that blurs
-// the list scrolling underneath it (Rectangle `backdrop-blur`).
-
-import { LineEdit, ListView } from "std-widgets.slint";
+import { LineEdit, ListView, ScrollView } from "std-widgets.slint";
+import { Action, EmptyState, Hint, Theme } from "controls.slint";
 
 export enum Section {
     library,
     downloads,
     settings,
+}
+
+export enum PathSetting {
+    steam,
+    games,
+}
+
+// Physical pixels in the main window's client area.
+export struct ChatBounds {
+    left: int,
+    top: int,
+    width: int,
+    height: int,
 }
 
 // State badge shown under a game row, in priority order: running, needs
@@ -39,55 +37,15 @@ export struct GameEntry {
     // Size on disk for library rows, download progress for download rows.
     size_text: string,
     status: GameStatus,
-}
-
-// Sidebar navigation item: a transparent row that lights up on hover.
-// The orange "active" pill is a single element that slides between items
-// (see the sidebar in AppWindow), so this component only handles hover and
-// the text color.
-component NavItem inherits Rectangle {
-    in property <string> label;
-    in property <bool> active: false;
-    callback clicked;
-
-    property <bool> hovered: touch_area.has-hover;
-
-    height: 40px;
-    border-radius: 8px;
-    // Subtle white tint: readable both on the sidebar and over the pill.
-    background: root.hovered ? #ffffff12 : transparent;
-    animate background {
-        duration: 150ms;
-        easing: ease-out;
-    }
-
-    HorizontalLayout {
-        padding-left: 16px;
-        padding-right: 16px;
-
-        Text {
-            text: root.label;
-            color: root.active ? #ffa04d : #b4b4b8;
-            font-size: 13px;
-            vertical-alignment: center;
-            animate color {
-                duration: 150ms;
-                easing: ease-out;
-            }
-        }
-    }
-
-    touch_area := TouchArea {
-        mouse-cursor: MouseCursor.pointer;
-        clicked => {
-            root.clicked();
-        }
-    }
+    initials: string,
+    progress: int,
 }
 
 // Small status pill rendered at the right edge of a game row.
 component StatusBadge inherits Rectangle {
     in property <GameStatus> status;
+    callback update_requested();
+    out property <bool> hovered: update_area.enabled && update_area.has-hover;
 
     property <string> label: root.status == GameStatus.needs_update ? "Обновить"
         : root.status == GameStatus.running ? "Запущена"
@@ -104,175 +62,314 @@ component StatusBadge inherits Rectangle {
 
     // Fixed width so the pill always fits its longest label
     // ("Установлено") without depending on font metrics.
-    width: 96px;
-    height: 20px;
-    border-radius: 10px;
-    background: root.tint;
+    width: 106px;
+    height: 24px;
+    border-radius: 7px;
+    background: update_area.pressed ? #e77920 : root.hovered ? Theme.accent : root.tint;
 
     // Fills the pill (elements outside a layout default to 100% x 100% of
     // the parent), so both alignments center the label.
     Text {
         text: root.label;
-        color: root.text_color;
-        font-size: 11px;
+        color: root.hovered ? #25160f : root.text_color;
+        font-size: 12px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    update_area := TouchArea {
+        enabled: root.status == GameStatus.needs_update;
+        mouse-cursor: pointer;
+        accessible-role: button;
+        accessible-label: "Обновить в Steam";
+        accessible-action-default => { if self.enabled { root.update_requested(); } }
+        clicked => { root.update_requested(); }
+    }
+}
+
+// Visible rows only. The color stays stable across searches and rescans.
+component GameTile inherits Rectangle {
+    in property <GameEntry> game;
+    private property <int> tone: mod(floor(root.game.app_id / 10), 5);
+    private property <color> tint: root.tone == 0 ? #ff9861 : root.tone == 1 ? #82bfff
+        : root.tone == 2 ? #65dfc2 : root.tone == 3 ? #bf9bff : #ff89a1;
+    width: 40px;
+    height: 40px;
+    border-radius: 10px;
+    background: @linear-gradient(145deg, root.tint.with-alpha(0.30), root.tint.with-alpha(0.06));
+    border-width: 1px;
+    border-color: root.tint.with-alpha(0.18);
+    Text {
+        text: root.game.initials;
+        color: root.tint;
+        font-weight: 700;
+        font-size: 15px;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
 }
 
-// One row of the game list: the game name plus a dimmed detail line.
 component GameRow inherits Rectangle {
     in property <GameEntry> game;
-    // Fired when the row is activated; carries the app id to launch.
     callback launch_requested(int);
+    callback update_requested(int);
+    private property <bool> launch_hover: touch_area.has-hover && !badge.hovered;
+    height: 68px;
+    accessible-role: button;
+    accessible-label: "Запустить " + root.game.name;
+    accessible-action-default => { root.launch_requested(root.game.app_id); }
 
-    property <bool> hovered: touch_area.has-hover;
-
-    height: 60px;
-    background: root.hovered ? #1d1d23 : transparent;
-    animate background {
-        duration: 150ms;
-        easing: ease-out;
-    }
-
-    // Text block; the right padding keeps it clear of the status badge.
-    HorizontalLayout {
-        padding-left: 20px;
-        padding-right: 120px;
-        spacing: 12px;
-
-        VerticalLayout {
-            spacing: 2px;
-            alignment: start;
-
-            Text {
-                text: root.game.name;
-                color: #f2f2f4;
-                font-size: 14px;
-            }
-            Text {
-                text: "{root.game.app_id} · {root.game.size_text}";
-                color: #8f8f97;
-                font-size: 12px;
-            }
-        }
-    }
-
-    // Status pill pinned to the right edge, vertically centered; `self`
-    // refers to the badge instance itself.
-    StatusBadge {
-        x: parent.width - self.width - 20px;
-        y: (parent.height - self.height) / 2;
-        status: root.game.status;
-    }
-
-    // Thin separator at the bottom of the row.
     Rectangle {
-        y: root.height - 1px;
-        width: 100%;
-        height: 1px;
-        background: #202026;
-    }
+        height: parent.height - 6px;
+        border-radius: 11px;
+        background: touch_area.pressed ? #303341 : root.launch_hover ? #252936 : Theme.panel;
+        animate background { duration: 100ms; }
 
-    touch_area := TouchArea {
-        mouse-cursor: MouseCursor.pointer;
-        clicked => {
-            root.launch_requested(root.game.app_id);
+        // Only the active update badge intercepts input above the row.
+        touch_area := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.launch_requested(root.game.app_id); }
+        }
+        HorizontalLayout {
+            cross-axis-alignment: center;
+            padding-left: 14px;
+            padding-right: 20px;
+            spacing: 16px;
+            GameTile { game: root.game; }
+            VerticalLayout {
+                alignment: center;
+                spacing: 3px;
+                horizontal-stretch: 1;
+                Text {
+                    text: root.game.name;
+                    overflow: elide;
+                    color: Theme.text;
+                    font-weight: 600;
+                    font-size: 15px;
+                }
+                Text {
+                    text: root.game.size_text;
+                    color: Theme.muted;
+                    font-size: 12px;
+                }
+            }
+            badge := StatusBadge {
+                status: root.game.status;
+                update_requested => { root.update_requested(root.game.app_id); }
+            }
+            Rectangle {
+                width: 32px;
+                height: 32px;
+                border-radius: 9px;
+                background: root.launch_hover ? Theme.accent : #292d3a;
+                Image {
+                    width: 15px;
+                    height: 15px;
+                    source: @image-url("icons/play.svg");
+                    colorize: root.launch_hover ? #25160f : Theme.text;
+                }
+            }
         }
     }
 }
 
-// One row of the downloads list: the game name plus a dimmed detail line.
-// Downloads are managed by Steam itself, so the rows are not interactive.
+component Spotlight inherits Rectangle {
+    in property <GameEntry> game;
+    in property <bool> recent;
+    callback launch_requested(int);
+    callback update_requested(int);
+    height: min(200px, max(152px, self.width * 0.18));
+    border-radius: 16px;
+    clip: true;
+    background: #1b1e2a;
+    Image {
+        x: parent.width - self.width;
+        width: parent.height * 3.6;
+        height: parent.height;
+        source: @image-url("horizon.svg");
+    }
+    VerticalLayout {
+        x: 0px;
+        width: parent.width * 0.56;
+        padding-left: 28px;
+        alignment: center;
+        spacing: 10px;
+        Text {
+            text: root.recent ? "ПОСЛЕДНЯЯ ИГРА" : "БЫСТРЫЙ ЗАПУСК";
+            color: #ffac7e;
+            letter-spacing: 1.5px;
+            font-weight: 700;
+            font-size: 11px;
+        }
+        Text {
+            text: root.game.name;
+            color: Theme.text;
+            font-weight: 700;
+            font-size: root.width < 900px ? 26px : 32px;
+            overflow: elide;
+        }
+        HorizontalLayout {
+            alignment: start;
+            cross-axis-alignment: center;
+            spacing: 14px;
+            padding-top: 5px;
+            Action {
+                width: 120px;
+                primary: true;
+                label: "Играть";
+                icon: @image-url("icons/play.svg");
+                clicked => { root.launch_requested(root.game.app_id); }
+            }
+            StatusBadge {
+                status: root.game.status;
+                update_requested => { root.update_requested(root.game.app_id); }
+            }
+        }
+    }
+}
+
+// Downloads are managed by Steam. Progress changes on refresh only.
 component DownloadRow inherits Rectangle {
     in property <GameEntry> game;
-
-    height: 60px;
-    background: transparent;
-
-    HorizontalLayout {
-        padding-left: 20px;
-        padding-right: 20px;
-        spacing: 12px;
-
+    height: 96px;
+    Rectangle {
+        height: parent.height - 8px;
+        border-radius: 12px;
+        background: Theme.panel;
         VerticalLayout {
-            spacing: 2px;
-            alignment: start;
-
-            Text {
-                text: root.game.name;
-                color: #f2f2f4;
-                font-size: 14px;
+            padding: 16px;
+            padding-right: 22px;
+            spacing: 10px;
+            HorizontalLayout {
+                spacing: 14px;
+                GameTile { game: root.game; }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: root.game.name;
+                        overflow: elide;
+                        color: Theme.text;
+                        font-size: 15px;
+                        font-weight: 600;
+                    }
+                    Text {
+                        text: "ID \{root.game.app_id}   ·   \{root.game.size_text}";
+                        color: Theme.muted;
+                        font-size: 12px;
+                    }
+                }
+                Text {
+                    text: "\{root.game.progress}%";
+                    color: Theme.accent;
+                    font-size: 18px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
             }
-            Text {
-                text: "{root.game.app_id} · загружено {root.game.size_text}";
-                color: #8f8f97;
-                font-size: 12px;
+            Rectangle {
+                height: 5px;
+                border-radius: 3px;
+                background: #363a49;
+                Rectangle {
+                    x: 0px;
+                    width: parent.width * root.game.progress / 100;
+                    border-radius: 3px;
+                    background: @linear-gradient(90deg, #fc7051, #ffae67);
+                }
             }
         }
-    }
-
-    // Thin separator at the bottom of the row.
-    Rectangle {
-        y: root.height - 1px;
-        width: 100%;
-        height: 1px;
-        background: #202026;
     }
 }
 
-// Small button for section toolbars. `primary` renders the orange accent
-// variant; the default is a neutral dark button.
-component SmallButton inherits Rectangle {
-    in property <string> label;
-    in property <bool> primary: false;
-    callback clicked;
+component PathEditor inherits Rectangle {
+    in property <string> title;
+    in property <string> current;
+    in property <string> placeholder;
+    in property <string> description;
+    in property <bool> busy;
+    in-out property <string> path;
+    callback apply(string);
+    callback reset();
 
-    property <bool> hovered: touch_area.has-hover;
-
-    height: 28px;
-    width: 96px;
-    border-radius: 6px;
-    background: root.primary
-        ? (root.hovered ? #ff9346 : #ff7b1c)
-        : (root.hovered ? #26262c : #1e1e24);
-    animate background {
-        duration: 150ms;
-        easing: ease-out;
-    }
-
-    HorizontalLayout {
+    background: Theme.panel;
+    border-radius: 14px;
+    VerticalLayout {
+        padding: 20px;
+        spacing: 12px;
         Text {
-            text: root.label;
-            color: root.primary ? #1a1208 : #e8e8ea;
-            font-size: 12px;
-            horizontal-alignment: center;
-            vertical-alignment: center;
+            text: root.title;
+            color: Theme.text;
+            font-size: 17px;
+            font-weight: 600;
         }
-    }
-
-    touch_area := TouchArea {
-        mouse-cursor: MouseCursor.pointer;
-        clicked => {
-            root.clicked();
+        Hint { text: root.current; wrap: char-wrap; }
+        HorizontalLayout {
+            spacing: 8px;
+            LineEdit {
+                enabled: !root.busy;
+                accessible-label: root.title;
+                placeholder-text: root.placeholder;
+                text <=> root.path;
+                height: 36px;
+                horizontal-stretch: 1;
+                accepted(txt) => { root.apply(txt); }
+            }
+            Action {
+                label: "Применить";
+                enabled: !root.busy;
+                primary: true;
+                clicked => { root.apply(root.path); }
+            }
+            Action {
+                label: "Сбросить";
+                enabled: !root.busy;
+                clicked => { root.reset(); }
+            }
         }
+        Hint { text: root.description; }
     }
 }
 
 export component AppWindow inherits Window {
     title: "RustSteam";
-    preferred-width: 960px;
-    preferred-height: 600px;
-    background: #131316;
+    min-width: 780px;
+    min-height: 360px;
+    preferred-width: 1060px;
+    preferred-height: 690px;
+    background: Theme.canvas;
+    default-font-family: "Segoe UI";
+    in property <GameEntry> featured_game;
+    in property <bool> has_recent;
 
     in-out property <Section> active_section: Section.library;
     in-out property <string> search_text;
 
-    // Vertical offset (sidebar coordinates) of the sliding nav pill for the
-    // active section: 48px wordmark + 1px separator + 8px nav padding, plus
-    // 42px per item (40px item + 2px spacing).
-    property <length> nav_pill_y: root.active_section == Section.library ? 57px
-        : root.active_section == Section.downloads ? 99px : 141px;
+    in-out property <bool> library_busy;
+    in property <int> pending_updates: -1;
+    in-out property <bool> downloads_busy;
+    in property <string> friends_hint: "Открываем чат Steam…";
+    in-out property <bool> friends_open;
+    private property <bool> friends_expanded;
+    // Keep the native view at its final width while it slides in. Windows
+    // clips the part outside the client area without reflowing Steam Chat.
+    out property <ChatBounds> chat_bounds: {
+        left: round(drawer.x / 1phx),
+        top: round((header.height + toolbar.height) / 1phx),
+        width: round(root.width / 1phx) - round((root.width - drawer.width) / 1phx),
+        height: round(root.height / 1phx) - round((header.height + toolbar.height) / 1phx),
+    };
+    callback chat_requested();
+    callback chat_resized();
+    changed friends_open => {
+        if root.friends_open {
+            drawer_keys.focus();
+        }
+        root.chat_requested();
+    }
+    changed chat_bounds => {
+        if root.friends_open { root.chat_resized(); }
+    }
 
     // Game list of the Library section, refreshed by the app logic.
     in-out property <[GameEntry]> game_entries: [];
@@ -292,6 +389,9 @@ export component AppWindow inherits Window {
     // Settings section: editable field with the Steam path override; empty
     // means "detect automatically".
     in-out property <string> steam_path_text;
+    in-out property <string> games_path_text;
+    in property <string> games_root_text: "Поиск по библиотекам Steam";
+    in property <bool> settings_busy;
     // Settings section: transient message (validation or save results);
     // empty hides it.
     in-out property <string> settings_hint: "";
@@ -302,291 +402,277 @@ export component AppWindow inherits Window {
     callback search_changed(string);
     // Fired when a game row is clicked; carries the app id to launch.
     callback game_clicked(int);
+    callback update_clicked(int);
+    callback update_all_clicked();
     // Fired by the downloads toolbar button; the app logic rescans.
     callback downloads_refresh_requested;
-    // Fired by the Settings "Применить" button with the override path text;
-    // the app logic validates, persists and rescans.
-    callback steam_apply_requested(string);
-    // Fired by the Settings "Сбросить" button; the app logic clears the
-    // override and returns to automatic detection.
-    callback steam_reset_requested;
+    // The last argument distinguishes an explicit reset from empty input.
+    callback path_requested(PathSetting, string, bool);
 
-    HorizontalLayout {
-        spacing: 0;
+    // Steam may have finished updating games while the window was minimized.
+    changed minimized => {
+        if !root.minimized && (root.library || root.downloads) {
+            root.nav_clicked(root.active_section);
+        }
+    }
 
-        // --- Sidebar ---
+    private property <length> page_width: min(1200px, root.width - 48px);
+    private property <bool> library: root.active_section == Section.library;
+    private property <bool> downloads: root.active_section == Section.downloads;
+    private property <bool> busy: root.settings_busy || (root.library ? root.library_busy : root.downloads_busy);
+
+    // Keep navigation and the page toolbar outside the scrolling content.
+    header := Rectangle {
+        y: 0px;
+        height: 66px;
+        background: #161820;
         Rectangle {
-            width: 200px;
-            background: #0d0d10;
+            height: 1px;
+            y: parent.height - self.height;
+            background: Theme.line;
+        }
+        HorizontalLayout {
+            x: 12px;
+            width: root.width - 36px;
+            cross-axis-alignment: center;
+            spacing: 6px;
+            Image {
+                source: @image-url("ruststeam-64.png");
+                width: 36px;
+                height: 36px;
+                image-fit: contain;
+            }
+            HorizontalLayout {
+                horizontal-stretch: 0;
+                padding-right: root.width < 900px ? 12px : 32px;
+                Text {
+                    text: "Rust";
+                    color: Theme.text;
+                    font-size: 20px;
+                    font-weight: 800;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: "Steam";
+                    color: Theme.accent;
+                    font-size: 20px;
+                    font-weight: 800;
+                    vertical-alignment: center;
+                }
+            }
+            Action {
+                label: "Библиотека";
+                icon: @image-url("icons/library.svg");
+                tab: true;
+                active: root.library;
+                clicked => { root.friends_open = false; root.nav_clicked(Section.library); }
+            }
+            Action {
+                label: "Загрузки";
+                icon: @image-url("icons/download.svg");
+                tab: true;
+                active: root.downloads;
+                clicked => { root.friends_open = false; root.nav_clicked(Section.downloads); }
+            }
+            Action {
+                label: "Настройки";
+                icon: @image-url("icons/settings.svg");
+                tab: true;
+                active: root.active_section == Section.settings;
+                clicked => { root.friends_open = false; root.nav_clicked(Section.settings); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Action {
+                label: "Друзья";
+                icon: @image-url("icons/friends.svg");
+                active: root.friends_open;
+                clicked => { root.friends_open = !root.friends_open; }
+            }
+        }
+    }
 
-            // Sliding orange pill marking the active nav item. Declared
-            // before the nav layout so the labels render on top of it, and
-            // animated so it glides between items on section changes.
-            Rectangle {
-                x: 8px;
-                y: root.nav_pill_y;
-                width: parent.width - 16px;
-                height: 40px;
-                border-radius: 8px;
-                background: #ff7b1c22;
-                animate y {
-                    duration: 250ms;
-                    easing: ease-out-quart;
+    Rectangle {
+        y: header.height;
+        height: root.height - header.height;
+        clip: true;
+        VerticalLayout {
+            width: root.page_width;
+            padding-top: root.height < 500px ? 12px : 22px;
+            padding-bottom: 12px;
+            spacing: 14px;
+
+            if root.library && root.height >= 540px && root.search_text == "" && root.game_entries.length > 0 : Spotlight {
+                game: root.featured_game;
+                recent: root.has_recent;
+                launch_requested(id) => { root.game_clicked(id); }
+                update_requested(id) => { root.update_clicked(id); }
+            }
+
+            HorizontalLayout {
+                height: 38px;
+                cross-axis-alignment: center;
+                spacing: 12px;
+                Text {
+                    text: root.library ? "Мои игры" : root.downloads ? "Загрузки" : "Настройки";
+                    font-size: 23px;
+                    font-weight: 700;
+                    color: Theme.text;
+                    vertical-alignment: center;
+                }
+                if root.library || root.downloads : Text {
+                    text: root.library ? root.game_entries.length : root.download_entries.length;
+                    color: Theme.muted;
+                    font-size: 16px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if root.library : LineEdit {
+                    width: min(320px, root.width * 0.32);
+                    height: 36px;
+                    placeholder-text: "Поиск по названию";
+                    text <=> root.search_text;
+                    edited(txt) => { root.search_changed(txt); }
+                }
+                if root.library || root.downloads : Action {
+                    width: root.library ? 226px : 134px;
+                    green: root.library;
+                    icon: @image-url("icons/refresh.svg");
+                    label: root.busy ? "Проверка…" : !root.library ? "Обновить"
+                        : root.pending_updates < 0 ? "Загрузки Steam"
+                        : "Обновить все игры (\{root.pending_updates})";
+                    enabled: !root.busy;
+                    clicked => {
+                        if root.library { root.update_all_clicked(); }
+                        else { root.downloads_refresh_requested(); }
+                    }
                 }
             }
 
-            VerticalLayout {
-                spacing: 0;
-
-                // Two-tone wordmark: "Rust" in white, "Steam" in orange.
-                HorizontalLayout {
-                    height: 48px;
-                    alignment: center;
-                    spacing: 0;
-
-                    Text {
-                        text: "Rust";
-                        color: #f2f2f4;
-                        font-size: 16px;
-                        font-weight: 700;
-                        vertical-alignment: center;
-                    }
-                    Text {
-                        text: "Steam";
-                        color: #ff7b1c;
-                        font-size: 16px;
-                        font-weight: 700;
-                        vertical-alignment: center;
-                    }
+            if root.library && root.game_entries.length > 0 : ListView {
+                for entry in root.game_entries : GameRow {
+                    game: entry;
+                    launch_requested(id) => { root.game_clicked(id); }
+                    update_requested(id) => { root.update_clicked(id); }
                 }
+            }
+            if root.library && root.game_entries.length == 0 : EmptyState {
+                icon: root.library_hint == "" ? @image-url("icons/search.svg") : @image-url("icons/library.svg");
+                message: root.library_busy ? "Сканирование библиотек…"
+                    : root.library_hint != "" ? root.library_hint : "Ничего не найдено. Проверьте название игры.";
+            }
+            if root.library && root.status_hint != "" : Hint {
+                text: root.status_hint;
+                color: Theme.accent;
+                horizontal-alignment: center;
+            }
 
-                Rectangle {
-                    height: 1px;
-                    background: #24242a;
-                }
+            if root.downloads && root.download_entries.length > 0 : ListView {
+                for entry in root.download_entries : DownloadRow { game: entry; }
+            }
+            if root.downloads && root.download_entries.length == 0 : EmptyState {
+                icon: @image-url("icons/download.svg");
+                message: root.downloads_busy ? "Проверка загрузок…" : root.downloads_hint;
+            }
+            if root.downloads : Hint {
+                text: "Загрузками управляет Steam. Нажмите «Обновить», чтобы проверить прогресс.";
+            }
 
-                // Navigation pills with side margins.
+            if root.active_section == Section.settings && root.settings_hint != "" : Hint {
+                text: root.settings_hint;
+                color: Theme.accent;
+            }
+            if root.active_section == Section.settings : ScrollView {
                 VerticalLayout {
-                    vertical-stretch: 1;
-                    padding: 8px;
-                    spacing: 2px;
-
-                    NavItem {
-                        height: 40px;
-                        label: "Библиотека";
-                        active: root.active_section == Section.library;
-                        clicked => { root.nav_clicked(Section.library); }
+                    width: parent.width - 16px;
+                    alignment: start;
+                    spacing: 12px;
+                    PathEditor {
+                        title: "Каталог Steam";
+                        current: root.steam_root_text;
+                        placeholder: "C:\\Program Files (x86)\\Steam";
+                        description: "Укажите папку установки Steam. «Сбросить» вернёт автоматический поиск.";
+                        busy: root.settings_busy;
+                        path <=> root.steam_path_text;
+                        apply(txt) => { root.path_requested(PathSetting.steam, txt, false); }
+                        reset => { root.path_requested(PathSetting.steam, "", true); }
                     }
-                    NavItem {
-                        height: 40px;
-                        label: "Загрузки";
-                        active: root.active_section == Section.downloads;
-                        clicked => { root.nav_clicked(Section.downloads); }
+                    PathEditor {
+                        title: "Каталог игр Steam";
+                        current: root.games_root_text;
+                        placeholder: "D:\\SteamLibrary\\steamapps\\common";
+                        description: "Укажите папку библиотеки, steamapps или steamapps\\common. Игры из других библиотек Steam останутся в списке.";
+                        busy: root.settings_busy;
+                        path <=> root.games_path_text;
+                        apply(txt) => { root.path_requested(PathSetting.games, txt, false); }
+                        reset => { root.path_requested(PathSetting.games, "", true); }
                     }
-                    NavItem {
-                        height: 40px;
-                        label: "Настройки";
-                        active: root.active_section == Section.settings;
-                        clicked => { root.nav_clicked(Section.settings); }
-                    }
-
-                    Rectangle { vertical-stretch: 1; }
                 }
             }
         }
 
-        // --- Main content ---
-        Rectangle {
-            horizontal-stretch: 1;
-            background: #131316;
-
-            // Section content fills the whole area and starts below the
-            // floating glass header, so lists scroll underneath the glass.
-            Rectangle {
-                y: 56px;
-                height: parent.height - 56px;
-
-                // --- Library section: game list or an empty-state hint ---
-                if root.active_section == Section.library : VerticalLayout {
-                    spacing: 0;
-
-                    if root.game_entries.length > 0 : ListView {
-                        vertical-stretch: 1;
-
-                        for entry in root.game_entries : GameRow {
-                            game: entry;
-                            launch_requested(id) => {
-                                root.game_clicked(id);
-                            }
-                        }
-                    }
-
-                    if root.game_entries.length == 0 : Text {
-                        text: root.library_hint;
-                        color: #9b9ba3;
-                        font-size: 13px;
-                        vertical-stretch: 1;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-
-                    if root.status_hint != "" : Text {
-                        text: root.status_hint;
-                        color: #ff9346;
-                        font-size: 12px;
-                        height: 28px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
-
-                // --- Downloads section: active downloads or a hint ---
-                if root.active_section == Section.downloads : VerticalLayout {
-                    spacing: 0;
-
-                    // Toolbar with the manual refresh button.
-                    Rectangle {
-                        height: 44px;
-
-                        SmallButton {
-                            // Pinned to the right edge: 96px button width
-                            // plus 20px right padding.
-                            x: parent.width - 116px;
-                            // Vertically centered: (44px - 28px) / 2.
-                            y: 8px;
-                            label: "Обновить";
-                            primary: true;
-                            clicked => {
-                                root.downloads_refresh_requested();
-                            }
-                        }
-                    }
-
-                    if root.download_entries.length > 0 : ListView {
-                        vertical-stretch: 1;
-
-                        for entry in root.download_entries : DownloadRow {
-                            game: entry;
-                        }
-                    }
-
-                    if root.download_entries.length == 0 : Text {
-                        text: root.downloads_hint;
-                        color: #9b9ba3;
-                        font-size: 13px;
-                        vertical-stretch: 1;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
-
-                // --- Settings section: Steam path override ---
-                if root.active_section == Section.settings : VerticalLayout {
-                    spacing: 12px;
-                    padding: 20px;
-
-                    Text {
-                        text: "Каталог Steam";
-                        color: #f2f2f4;
-                        font-size: 14px;
-                        font-weight: 600;
-                    }
-
-                    // The Steam root in use: auto-detected or overridden.
-                    Text {
-                        text: root.steam_root_text;
-                        color: #9b9ba3;
-                        font-size: 12px;
-                        wrap: word-wrap;
-                    }
-
-                    HorizontalLayout {
-                        spacing: 8px;
-
-                        LineEdit {
-                            placeholder-text: "C:\\Program Files (x86)\\Steam";
-                            text <=> root.steam_path_text;
-                            horizontal-stretch: 1;
-                        }
-
-                        SmallButton {
-                            label: "Применить";
-                            primary: true;
-                            clicked => {
-                                root.steam_apply_requested(root.steam_path_text);
-                            }
-                        }
-                        SmallButton {
-                            label: "Сбросить";
-                            clicked => {
-                                root.steam_reset_requested();
-                            }
-                        }
-                    }
-
-                    Text {
-                        text: "Укажите путь к каталогу Steam и нажмите «Применить», либо «Сбросить», чтобы искать Steam автоматически (реестр, каталог по умолчанию).";
-                        color: #6c6c74;
-                        font-size: 12px;
-                        wrap: word-wrap;
-                    }
-
-                    if root.settings_hint != "" : Text {
-                        text: root.settings_hint;
-                        color: #ff9346;
-                        font-size: 12px;
-                        wrap: word-wrap;
-                    }
-
-                    Rectangle { vertical-stretch: 1; }
-                }
+        if root.friends_open : Rectangle {
+            background: #07081177;
+            TouchArea {
+                clicked => { root.friends_open = false; }
+                scroll-event(event) => { accept }
             }
+        }
+        drawer := Rectangle {
+            private property <float> reveal: root.friends_open ? 1 : 0;
+            animate reveal { duration: 180ms; easing: ease-out; }
+            changed reveal => {
+                if self.reveal == 0 { root.friends_expanded = false; }
+            }
+            width: root.friends_expanded ? parent.width : 380px;
+            x: parent.width - self.width * self.reveal;
+            y: 0px;
+            height: parent.height;
+            visible: root.friends_open || self.reveal > 0;
+            background: Theme.panel;
+            TouchArea { }
+            Rectangle { x: 0px; width: 1px; background: Theme.line; }
 
-            // Floating "liquid glass" header: a translucent surface blurred
-            // by `backdrop-blur` over whatever scrolls beneath it. Declared
-            // after the sections so it renders on top of them.
-            Rectangle {
-                height: 56px;
-                background: #17171ab3;
-                backdrop-blur: 10px;
-
-                HorizontalLayout {
-                    padding-left: 20px;
-                    padding-right: 20px;
-                    spacing: 12px;
-
+            drawer_keys := FocusScope {
+                enabled: root.friends_open;
+                capture-key-pressed(event) => {
+                    if event.text == Key.Escape {
+                        root.friends_open = false;
+                        return accept;
+                    }
+                    return reject;
+                }
+                toolbar := HorizontalLayout {
+                    y: 0px;
+                    height: 64px;
+                    padding-left: 18px;
+                    padding-right: 14px;
+                    spacing: 8px;
+                    cross-axis-alignment: center;
                     Text {
-                        text: root.active_section == Section.library ? "Библиотека"
-                            : root.active_section == Section.downloads ? "Загрузки"
-                            : "Настройки";
-                        font-size: 18px;
-                        font-weight: 600;
-                        color: #f2f2f4;
-                        vertical-alignment: center;
+                        text: "Друзья";
+                        color: Theme.text;
+                        font-weight: 700;
+                        font-size: 20px;
                         horizontal-stretch: 1;
                     }
-
-                    // Search applies to the game list; hidden elsewhere.
-                    if root.active_section == Section.library : Rectangle {
-                        width: 240px;
-                        vertical-stretch: 0;
-
-                        LineEdit {
-                            placeholder-text: "Поиск...";
-                            text <=> root.search_text;
-                            edited(txt) => {
-                                root.search_changed(txt);
-                            }
-                        }
+                    Action {
+                        label: root.friends_expanded ? "Свернуть" : "Развернуть";
+                        enabled: root.friends_open;
+                        clicked => { root.friends_expanded = !root.friends_expanded; }
+                    }
+                    Action {
+                        label: "Закрыть";
+                        enabled: root.friends_open;
+                        clicked => { root.friends_open = false; }
                     }
                 }
-            }
-
-            // Hairline closing the glass header from below.
-            Rectangle {
-                y: 55px;
-                height: 1px;
-                background: #2a2a30;
+                EmptyState {
+                    y: toolbar.height;
+                    height: parent.height - self.y;
+                    icon: @image-url("icons/friends.svg");
+                    message: root.friends_hint;
+                }
             }
         }
     }

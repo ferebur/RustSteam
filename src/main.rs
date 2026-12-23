@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod chat;
 mod ui;
 
 fn main() {

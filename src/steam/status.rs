@@ -17,6 +17,21 @@ const STATE_FLAGS_UPDATE_IN_PROGRESS: u32 = 256 | 512 | 1024;
 /// this many seconds (2 hours).
 const UPDATED_WINDOW_SECS: u64 = 2 * 60 * 60;
 
+/// Count waiting updates in a deduplicated scan of installed games.
+pub fn pending_updates(
+    games: &[crate::steam::manifest::InstalledGame],
+    running_app_id: Option<u32>,
+) -> usize {
+    games
+        .iter()
+        .filter(|game| {
+            Some(game.app_id) != running_app_id
+                && game.state_flags & STATE_FLAGS_UPDATE_REQUIRED != 0
+                && game.state_flags & STATE_FLAGS_UPDATE_IN_PROGRESS == 0
+        })
+        .count()
+}
+
 /// The status RustSteam shows for a game, in priority order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GameStatus {
