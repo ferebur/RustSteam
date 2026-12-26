@@ -18,7 +18,12 @@ export component LibraryPage inherits Rectangle {
     in property <Scope> scope;
     in-out property <Filter> filter;
     in-out property <int> sort-mode;
-    in-out property <int> layout-mode;
+    in property <int> layout-mode;
+    in property <int> game-index;
+    in property <int> columns: 1;
+    in property <bool> show-focus;
+    in property <bool> gamepad;
+    callback set-view(int);
     callback clear;
     callback rebuild;
     callback preferences;
@@ -29,24 +34,30 @@ export component LibraryPage inherits Rectangle {
     callback settings;
     callback open-library;
     private property <bool> narrow: root.width < 750px;
-    private property <int> columns: max(2, min(7, floor((self.width + 14px) / 210px)));
+    private property <bool> couch: root.layout-mode == 3;
+    private property <bool> grid: root.couch || root.layout-mode == 0;
     private property <[string]> sort-names: ["По названию", "По запуску", "По размеру", "По обновлению"];
-    private property <bool> show-featured: root.show-hero && root.height >= 446px && root.query == "" && root.filter == Filter.all
+    private property <bool> show-featured: !root.couch && root.show-hero && root.height >= 446px && root.query == "" && root.filter == Filter.all
         && root.feature-count > 0 && root.scope != Scope.hidden;
     vertical-stretch: 1;
-    changed query => { root.to-start(); }
-    changed scope => { root.to-start(); }
-    changed filter => { root.to-start(); }
-    changed sort-mode => { root.to-start(); }
-    changed layout-mode => { root.to-start(); }
-    function to-start() {
-        if root.games.length > 0 { list.ensure-row-visible(0, ScrollBehavior.instant); }
+    changed game-index => { root.reveal(); }
+    changed columns => { root.reveal(); }
+    changed layout-mode => { root.reveal(); }
+    changed show-focus => { if root.show-focus { root.reveal(); } }
+    changed query => { root.reveal(); }
+    changed scope => { root.reveal(); }
+    changed filter => { root.reveal(); }
+    changed sort-mode => { root.reveal(); }
+    function reveal() {
+        if root.game-index >= 0 && root.game-index < root.games.length {
+            list.ensure-row-visible(floor(root.game-index / max(1, root.columns)), ScrollBehavior.instant);
+        }
     }
 
     VerticalLayout {
         x: 0px; y: 0px;
         width: root.width; height: root.height;
-        spacing: 15px;
+        spacing: Theme.gap + 1px;
         if root.show-featured : Spotlight {
             height: min(250px, max(160px, root.height * 0.335));
             game: root.featured;
@@ -74,10 +85,19 @@ export component LibraryPage inherits Rectangle {
             }
             Rectangle { horizontal-stretch: 1; }
             Action {
+                icon: @image-url("icons/controller.svg");
+                label: root.width < 805px ? "" : "Диван";
+                square: root.width < 805px;
+                description: "Диван · управление геймпадом (F8)";
+                active: root.couch;
+                tab: true;
+                clicked => { root.set-view(root.couch ? 0 : 3); }
+            }
+            Action {
                 icon: @image-url("icons/sort.svg");
                 description: "Сортировка";
-                label: root.width < 646px ? "" : root.sort-names[root.sort-mode];
-                square: root.width < 646px;
+                label: root.width < 702px ? "" : root.sort-names[root.sort-mode];
+                square: root.width < 702px;
                 clicked => { sorter.show(); }
                 sorter := PopupWindow {
                     x: parent.width - self.width;
@@ -112,7 +132,7 @@ export component LibraryPage inherits Rectangle {
                 icon: i == 0 ? @image-url("icons/library.svg") : i == 1 ? @image-url("icons/list.svg") : @image-url("icons/compact.svg");
                 description: name;
                 active: root.layout-mode == i;
-                clicked => { root.layout-mode = i; root.preferences(); }
+                clicked => { root.set-view(i); }
             }
         }
         body := Rectangle {
@@ -120,11 +140,13 @@ export component LibraryPage inherits Rectangle {
             clip: true;
             list := ListView {
                 visible: root.games.length > 0;
-                for line in ceil(root.games.length / (root.layout-mode == 0 ? root.columns : 1)) : Rectangle {
-                    private property <length> cell-width: (self.width - (root.columns - 1) * 14px) / root.columns;
-                    height: root.layout-mode == 0 ? self.cell-width * 0.467 + 76px : root.layout-mode == 1 ? 72px : 46px;
-                    if root.layout-mode != 0 : GameRow {
+                for line in ceil(root.games.length / max(1, root.columns)) : Rectangle {
+                    private property <length> cell-width: (self.width - (root.columns - 1) * Theme.gap) / root.columns;
+                    height: root.couch ? min(max(145px, body.height), self.cell-width * 0.467 + 74px + Theme.gap)
+                        : root.grid ? self.cell-width * 0.467 + 62px + Theme.gap : (root.layout-mode == 1 ? 72px : 46px) + Theme.row-adjust;
+                    if !root.grid : GameRow {
                         game: root.games[line];
+                        highlighted: root.show-focus && root.game-index == line;
                         compact: root.layout-mode == 2;
                         editable: root.editable;
                         launch => { root.launch(self.game.app-id); }
@@ -132,13 +154,15 @@ export component LibraryPage inherits Rectangle {
                         details => { root.details(self.game.app-id); }
                         update => { root.update(self.game.app-id); }
                     }
-                    for column in (root.layout-mode == 0 ? min(root.columns, max(0, root.games.length - line * root.columns)) : 0) : GameCard {
+                    for column in (root.grid ? min(root.columns, max(0, root.games.length - line * root.columns)) : 0) : GameCard {
                         game: root.games[line * root.columns + column];
+                        highlighted: root.show-focus && root.game-index == line * root.columns + column;
+                        couch: root.couch;
                         editable: root.editable;
-                        x: column * (parent.cell-width + 14px);
+                        x: column * (parent.cell-width + Theme.gap);
                         y: 0px;
                         width: parent.cell-width;
-                        height: parent.height - 14px;
+                        height: parent.height - Theme.gap;
                         launch => { root.launch(self.game.app-id); }
                         favorite => { root.favorite(self.game.app-id); }
                         details => { root.details(self.game.app-id); }
@@ -177,6 +201,15 @@ export component LibraryPage inherits Rectangle {
                     }
                 }
             }
+        }
+        if root.gamepad : Text {
+            height: 26px;
+            font-size: root.narrow ? 14px : 17px;
+            font-weight: 600;
+            color: Theme.muted;
+            horizontal-alignment: center;
+            text: root.narrow ? "A / Enter   Карточка     B / Esc   Назад     Y / F6   Вид"
+                : "Стик или стрелки   Выбор       A / Enter   Карточка       B / Esc   Назад       Y / F6   Вид";
         }
     }
 }

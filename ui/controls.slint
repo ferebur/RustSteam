@@ -1,6 +1,17 @@
 export global Theme {
     in-out property <int> accent-index;
     in-out property <int> palette-index;
+    in-out property <int> font-index;
+    in-out property <int> background-index;
+    in-out property <int> spacing-index;
+    in-out property <int> density-index;
+    out property <string> family: font-index == 1 ? "Arial" : font-index == 2 ? "Verdana" : "Segoe UI";
+    out property <length> body-size: 14px;
+    out property <length> gap: spacing-index == 1 ? 8px : spacing-index == 2 ? 20px : 14px;
+    out property <length> row-adjust: density-index == 1 ? -6px : density-index == 2 ? 8px : 0px;
+    out property <length> card-width: density-index == 1 ? 184px : density-index == 2 ? 244px : 210px;
+    out property <brush> backdrop: background-index == 1 ? @linear-gradient(145deg, raised, canvas 65%)
+        : background-index == 2 ? @linear-gradient(45deg, canvas, accent.mix(canvas, 85%)) : canvas;
     out property <color> canvas: palette-index == 1 ? #0b1421 : palette-index == 2 ? #060708 : #101116;
     out property <color> sidebar: palette-index == 1 ? #101c2c : palette-index == 2 ? #0b0c0e : #15161d;
     out property <color> panel: palette-index == 1 ? #142336 : palette-index == 2 ? #141518 : #1b1d26;
@@ -150,7 +161,7 @@ export component NavItem inherits Rectangle {
         Text {
             text: root.label;
             color: root.ink;
-            font-size: 14px;
+            font-size: Theme.body-size;
             font-weight: root.active ? 650 : 500;
             overflow: elide;
             horizontal-stretch: 1;
@@ -182,7 +193,7 @@ export component Toggle inherits Rectangle {
     accessible-action-default => { root.toggled(); }
     HorizontalLayout {
         cross-axis-alignment: center;
-        Text { text: root.label; color: Theme.text; font-size: 14px; horizontal-stretch: 1; }
+        Text { text: root.label; color: Theme.text; font-size: Theme.body-size; horizontal-stretch: 1; }
         Rectangle {
             width: 40px;
             height: 22px;

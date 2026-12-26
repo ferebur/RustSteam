@@ -1,6 +1,7 @@
 //! Projection of an installed library into a user's current view.
 
-use std::collections::BTreeSet;
+use ruststeam::search::{matches_query, other_layout};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use ruststeam::profile::Profile;
@@ -8,12 +9,15 @@ use ruststeam::steam::manifest::InstalledGame;
 use ruststeam::steam::status::{game_status, GameStatus};
 
 use super::{Filter, Scope};
+use ruststeam::streaks::Streaks;
 
 #[derive(Default)]
 pub(super) struct Catalog {
     pub games: Vec<InstalledGame>,
+    pub remaining: BTreeMap<u32, u64>,
     pub running: Option<u32>,
     pub now: u64,
+    pub streaks: Streaks,
     pub root: Option<PathBuf>,
     pub profile: Profile,
     pub editable: bool,
@@ -98,6 +102,9 @@ impl Catalog {
             3 => visible.sort_by_key(|game| std::cmp::Reverse(game.last_updated)),
             _ => {}
         }
+        if !self.streaks.is_empty() {
+            visible.sort_by_key(|g| std::cmp::Reverse(self.streaks.get(&g.app_id).copied()));
+        }
         visible
     }
 
@@ -107,41 +114,6 @@ impl Catalog {
             .filter(|g| ids.contains(&g.app_id) && !self.profile.hidden.contains(&g.app_id))
             .count() as i32
     }
-}
-
-pub(super) fn matches_query(title: &str, query: &str) -> bool {
-    if query.is_empty() {
-        return true;
-    }
-    let title = title.to_lowercase();
-    query.split_whitespace().all(|word| title.contains(word))
-}
-
-fn other_layout(query: &str) -> Option<String> {
-    const LATIN: &str = "qwertyuiop[]asdfghjkl;'zxcvbnm,.`";
-    const RUSSIAN: &str = "йцукенгшщзхъфывапролджэячсмитьбюё";
-    if query.chars().filter(|c| c.is_alphabetic()).take(2).count() < 2 {
-        return None;
-    }
-    let translated = query
-        .chars()
-        .map(|ch| {
-            LATIN
-                .chars()
-                .zip(RUSSIAN.chars())
-                .find_map(|(latin, russian)| {
-                    if ch == latin {
-                        Some(russian)
-                    } else if ch == russian {
-                        Some(latin)
-                    } else {
-                        None
-                    }
-                })
-                .unwrap_or(ch)
-        })
-        .collect::<String>();
-    (translated != query).then_some(translated)
 }
 
 pub(super) fn toggle(ids: &mut BTreeSet<u32>, id: u32) {
@@ -165,17 +137,13 @@ pub(super) fn last_played(timestamp: Option<u64>, now: u64) -> String {
 
 /// Limit spotlight candidates to the five latest launches. Without history
 /// the first games in the current view are still available for quick launch.
-pub(super) fn spotlight<'a>(visible: &[&'a InstalledGame]) -> Vec<&'a InstalledGame> {
-    let mut recent: Vec<_> = visible
-        .iter()
-        .copied()
-        .filter(|game| game.last_played.unwrap_or_default() > 0)
-        .collect();
+pub(super) fn spotlight<'a>(
+    visible: &[&'a InstalledGame],
+    streaks: &Streaks,
+) -> Vec<&'a InstalledGame> {
+    let mut recent = ruststeam::home::recent_games(visible.iter().copied(), streaks);
     if recent.is_empty() {
         recent.extend(visible.iter().take(5).copied());
-    } else {
-        recent.sort_by_key(|game| std::cmp::Reverse(game.last_played));
-        recent.truncate(5);
     }
     recent
 }
@@ -208,6 +176,22 @@ mod tests {
 
     fn ids(games: Vec<&InstalledGame>) -> Vec<u32> {
         games.iter().map(|g| g.app_id).collect()
+    }
+
+    #[test]
+    fn streaks_lead_even_without_timestamps_and_respect_visibility() {
+        let mut c = catalog();
+        c.streaks.extend([(1, 7), (3, 30), (4, 5)]);
+        c.profile.hidden.insert(3);
+        c.profile.sort = 1;
+        let visible = c.visible(Scope::All, "", Filter::All, "");
+        assert_eq!(ids(spotlight(&visible, &c.streaks)), [1, 4, 2]);
+        assert_eq!(ids(visible), [1, 4, 2]);
+        assert_eq!(ids(c.visible(Scope::All, "", Filter::All, "Бета")), [2]);
+        assert_eq!(
+            ids(c.profile.home_preview(&c.games, &c.streaks).recent),
+            [1, 4, 2]
+        );
     }
 
     #[test]
@@ -259,9 +243,9 @@ mod tests {
             assert_eq!(ids(c.visible(Scope::All, "", Filter::All, "")), order);
         }
         let visible = c.visible(Scope::All, "", Filter::All, "");
-        assert_eq!(ids(spotlight(&visible)), [2, 4]);
-        assert!(spotlight(&[]).is_empty());
-        assert_eq!(ids(spotlight(&visible[..1])), [1]);
+        assert_eq!(ids(spotlight(&visible, &c.streaks)), [2, 4]);
+        assert!(spotlight(&[], &c.streaks).is_empty());
+        assert_eq!(ids(spotlight(&visible[..1], &c.streaks)), [1]);
     }
 
     #[test]

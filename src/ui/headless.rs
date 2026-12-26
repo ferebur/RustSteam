@@ -100,6 +100,21 @@ fn library_clicks_keyboard_and_saved_profile() {
     window.dispatch_event(WindowEvent::WindowActiveChanged(true));
     draw(&window);
     assert_eq!(app.get_featured_game().name, "Север");
+    exercise_navigation(&app, &window);
+    // The dice opens one of the currently visible games, never launches it.
+    app.on_game_clicked(|_| panic!("the dice must not launch a game"));
+    click(&window, 1128., 40.);
+    assert!(app.get_details_open());
+    assert!((1..=3).contains(&app.get_selected_game().app_id));
+    // The undimmed background is still modal. Clicking the Favorites tab
+    // dismisses details without also navigating to that tab.
+    click(&window, 72., 186.);
+    assert!(!app.get_details_open());
+    assert_eq!(app.get_scope(), Scope::All);
+    click(&window, 1128., 40.);
+    assert!(app.get_details_open());
+    key(&window, Key::Escape);
+    assert!(!app.get_details_open());
     // Open the first tile, star it, record a note, then dismiss the overlay.
     click(&window, 320., 400.);
     assert!(app.get_details_open());
@@ -115,10 +130,10 @@ fn library_clicks_keyboard_and_saved_profile() {
     key(&window, Key::Escape);
     assert!(!app.get_details_open());
     draw(&window);
-    click(&window, 72., 142.);
+    click(&window, 72., 186.);
     assert_eq!(app.get_scope(), Scope::Favorites);
     assert_eq!(app.get_game_entries().row_count(), 1);
-    click(&window, 80., 100.);
+    click(&window, 80., 144.);
     assert_eq!(app.get_game_entries().row_count(), 3);
     draw(&window);
     click(&window, 867., 41.);
@@ -126,6 +141,54 @@ fn library_clicks_keyboard_and_saved_profile() {
     assert_eq!(app.get_search_text(), "b");
     assert_eq!(app.get_game_entries().row_count(), 1);
     assert_eq!(app.get_game_entries().row_data(0).unwrap().name, "Beta");
+    wire_palette(&app, &shared);
+    let palette = |shortcut: &str| {
+        window.dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Control.into(),
+        });
+        key(&window, shortcut);
+        window.dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Control.into(),
+        });
+        assert!(app.get_palette_open());
+    };
+    palette("л");
+    key(&window, "zzz");
+    key(&window, Key::Return);
+    assert!(app.get_palette_open());
+    key(&window, Key::Escape);
+    key(&window, "e");
+    assert_eq!(app.get_search_text(), "be");
+    key(&window, Key::Backspace);
+    let (send, receive) = channel();
+    app.on_game_clicked(move |id| send.send(id).unwrap());
+    palette("k");
+    key(&window, "фдзрф");
+    key(&window, Key::Return);
+    assert_eq!(receive.try_iter().collect::<Vec<_>>(), [1]);
+    assert!(!app.get_palette_open());
+    palette("k");
+    key(&window, "chat");
+    key(&window, Key::Return);
+    assert!(app.get_friends_open());
+    key(&window, Key::Escape);
+    palette("k");
+    key(&window, Key::DownArrow);
+    key(&window, Key::DownArrow);
+    key(&window, Key::UpArrow);
+    key(&window, Key::Return);
+    assert_eq!(app.get_scope(), Scope::Favorites);
+    palette("k");
+    key(&window, Key::Return);
+    assert_eq!(app.get_scope(), Scope::All);
+    window.dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    });
+    key(&window, "f");
+    window.dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+    key(&window, "b");
     let launched = Rc::new(std::cell::Cell::new(0));
     let observed = launched.clone();
     app.on_game_clicked(move |id| observed.set(id));
@@ -162,7 +225,7 @@ fn library_clicks_keyboard_and_saved_profile() {
     assert_eq!(app.get_sort_mode(), 1);
     assert_eq!(app.get_game_entries().row_data(0).unwrap().name, "Север");
     draw(&window);
-    click(&window, 85., 352.);
+    click(&window, 85., 396.);
     assert!(app.get_collection_editor());
     draw(&window);
     for letter in "Вечер".chars() {
@@ -176,11 +239,23 @@ fn library_clicks_keyboard_and_saved_profile() {
     app.invoke_edit(Edit::Hide, 1, "".into());
     assert_eq!(app.get_game_entries().row_count(), 0);
     app.invoke_edit(Edit::Hide, 1, "".into());
-    app.set_active_section(Section::Settings);
+    exercise_home(&app, &window, &shared);
+    palette("k");
+    key(&window, "главная");
+    key(&window, Key::Return);
+    assert_eq!(app.get_active_section(), Section::Home);
+    app.invoke_nav_clicked(Section::Settings);
     draw(&window);
     click(&window, 975., 214.);
     click(&window, 1098., 264.);
     assert_eq!(app.get_accent_index(), 1);
+    click(&window, 1098., 312.);
+    assert_eq!(app.get_font_index(), 2);
+    app.set_background_index(2);
+    app.set_density_index(1);
+    app.set_spacing_index(2);
+    app.invoke_edit(Edit::Preferences, 0, "".into());
+    draw(&window);
     assert_eq!(app.get_layout_mode(), 2);
     app.set_active_section(Section::Library);
     writer.finish();
@@ -189,8 +264,29 @@ fn library_clicks_keyboard_and_saved_profile() {
     assert_eq!(saved, lock_games(&shared).profile);
     assert_eq!(saved.notes[&1], "Сохранение № 2");
     assert_eq!(saved.accent, 1);
+    assert_eq!(saved.style.font, 2);
+    assert_eq!(saved.style.background, 2);
+    assert_eq!(saved.style.density, 1);
+    assert_eq!(saved.style.spacing, 2);
     assert_eq!(saved.layout, 2);
     assert_eq!(saved.sort, 1);
+    assert_eq!(saved.home.pinned.as_deref(), Some("Вечер"));
+    assert_eq!(
+        saved.home.blocks()[0],
+        (ruststeam::home::Block::Downloads, false)
+    );
+    assert!(saved.home.open_on_start);
+    // Load the saved layout before any games are available on the next start.
+    *lock_games(&shared) = Catalog::default();
+    app.set_scope(Scope::All);
+    personal::initialize(&app, &mut lock_games(&shared), saved);
+    assert_eq!(app.get_active_section(), Section::Home);
+    let restored = app.get_home_data();
+    assert_eq!(restored.visible.row_count(), 4);
+    assert_eq!(restored.pinned_name, "Вечер");
+    assert_eq!(restored.recent.row_count(), 0);
+    draw(&window);
+    app.invoke_nav_clicked(Section::Library);
     // Keep the native chat rectangle in client pixels at high DPI. The
     // headless harness doesn't wire the WebView, so this stays offline.
     window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.5 });
@@ -209,6 +305,205 @@ fn library_clicks_keyboard_and_saved_profile() {
     app.hide().unwrap();
 }
 
+fn capture(window: &MinimalSoftwareWindow, name: &str) {
+    if let Some(dir) = std::env::var_os("RUSTSTEAM_ROADMAP_PREVIEW_DIR") {
+        draw(window);
+        std::thread::sleep(Duration::from_millis(130));
+        let frame = draw(window);
+        std::fs::create_dir_all(&dir).unwrap();
+        image::save_buffer(
+            PathBuf::from(dir).join(format!("{name}.png")),
+            frame.as_bytes(),
+            frame.width(),
+            frame.height(),
+            image::ColorType::Rgb8,
+        )
+        .unwrap();
+    }
+}
+
+fn exercise_navigation(app: &AppWindow, window: &MinimalSoftwareWindow) {
+    let (send, receive) = channel();
+    app.on_game_clicked(move |id| send.send(id).unwrap());
+    app.set_window_focused(true);
+    assert!(!app.get_controller_active());
+    assert_eq!(app.get_focused_id(), 1);
+    key(window, Key::RightArrow);
+    for mode in [1, 2, 3] {
+        key(window, Key::F6);
+        draw(window);
+        assert_eq!(app.get_layout_mode(), mode);
+        assert_eq!(app.get_focused_id(), 2);
+    }
+    capture(window, "couch");
+    assert!(app.get_controller_active());
+    key(window, Key::Return);
+    assert_eq!(app.get_selected_game().app_id, 2);
+    window.dispatch_event(WindowEvent::KeyPressRepeated {
+        text: Key::Return.into(),
+    });
+    assert!(receive.try_recv().is_err());
+    key(window, Key::Return);
+    window.dispatch_event(WindowEvent::KeyPressRepeated {
+        text: Key::Return.into(),
+    });
+    assert_eq!(receive.try_iter().collect::<Vec<_>>(), [2]);
+    app.invoke_controller_input(PadAction::Back);
+    assert!(!app.get_details_open());
+    app.set_window_focused(false);
+    assert!(!app.get_controller_active());
+    app.invoke_controller_input(PadAction::Confirm);
+    assert!(!app.get_details_open());
+    app.set_window_focused(true);
+    window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.5 });
+    window.set_size(PhysicalSize::new(1170, 540));
+    draw(window);
+    assert_eq!(app.get_game_columns(), 1);
+    app.invoke_controller_input(PadAction::Down);
+    assert_eq!(app.get_focused_id(), 3);
+    capture(window, "couch-narrow");
+    app.invoke_controller_input(PadAction::Confirm);
+    platform::update_timers_and_animations();
+    assert!(app.get_details_open());
+    app.invoke_controller_input(PadAction::Confirm);
+    assert_eq!(receive.try_iter().collect::<Vec<_>>(), [3]);
+    app.invoke_controller_input(PadAction::Back);
+    app.invoke_controller_input(PadAction::NextView);
+    assert_eq!(app.get_layout_mode(), 0);
+    assert!(app.get_controller_active());
+    app.invoke_controller_input(PadAction::Back);
+    assert!(!app.get_controller_active());
+    window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1. });
+    window.set_size(PhysicalSize::new(1220, 790));
+    key(window, Key::Home);
+    draw(window);
+}
+
+// Exercise the real navigation path, without starting a manifest scan or WebView.
+fn exercise_home(app: &AppWindow, window: &MinimalSoftwareWindow, shared: &SharedLibrary) {
+    let weak = app.as_weak();
+    app.on_nav_clicked(move |section| select_section(&weak.unwrap(), section));
+    app.set_status_hint(Default::default());
+    app.set_pending_updates(0);
+    lock_games(shared).remaining.insert(99, 2_147_483_648);
+    click(window, 74., 98.);
+    assert_eq!(app.get_active_section(), Section::Home);
+    let home = app.get_home_data();
+    assert_eq!(home.visible.row_count(), 5);
+    assert_eq!(home.recent.row_count(), 3);
+    assert_eq!(home.recent.row_data(0).unwrap().app_id, 3);
+    assert_eq!(home.notes.row_data(0).unwrap().text, "Сохранение № 2");
+    assert!(home.downloads.contains("2.0 GB"));
+    let render = |name: &str| {
+        draw(window);
+        if let Some(dir) = std::env::var_os("RUSTSTEAM_HOME_PREVIEW_DIR") {
+            std::thread::sleep(Duration::from_millis(130));
+            let frame = draw(window);
+            std::fs::create_dir_all(&dir).unwrap();
+            image::save_buffer(
+                PathBuf::from(dir).join(format!("{name}.png")),
+                frame.as_bytes(),
+                frame.width(),
+                frame.height(),
+                image::ColorType::Rgb8,
+            )
+            .unwrap();
+        }
+    };
+    render("home");
+    let (send, receive) = channel();
+    app.on_game_clicked(move |id| send.send(id).unwrap());
+    click(window, 325., 245.);
+    assert_eq!(receive.try_iter().collect::<Vec<_>>(), [3]);
+    click(window, 1095., 344.);
+    assert_eq!(app.get_active_section(), Section::Downloads);
+    app.invoke_nav_clicked(Section::Home);
+    draw(window);
+    click(window, 1100., 430.);
+    assert!(app.get_friends_open());
+    key(window, Key::Escape);
+    assert!(!app.get_friends_open());
+    draw(window);
+    click(window, 560., 568.);
+    assert!(app.get_details_open());
+    assert_eq!(app.get_selected_game().app_id, 1);
+    app.invoke_edit(Edit::Note, 1, "Продолжить игру".into());
+    key(window, Key::Escape);
+    assert_eq!(
+        app.get_home_data().notes.row_data(0).unwrap().text,
+        "Продолжить игру"
+    );
+    app.invoke_edit(Edit::Note, 1, "Сохранение № 2".into());
+    app.invoke_rebuild();
+    draw(window);
+    click(window, 1070., 40.);
+    assert!(app.get_editing_home());
+    render("editor");
+    click(window, 330., 530.);
+    assert_eq!(app.get_home_data().pinned.row_data(0).unwrap().app_id, 1);
+    key(window, Key::Escape);
+    assert!(!app.get_editing_home());
+    render("pinned");
+    click(window, 1100., 650.);
+    assert_eq!(app.get_active_section(), Section::Library);
+    assert_eq!(app.get_scope(), Scope::Collection);
+    assert_eq!(app.get_collection_name(), "Вечер");
+    app.invoke_edit(Edit::Delete, 0, "Вечер".into());
+    app.invoke_nav_clicked(Section::Home);
+    assert!(app.get_home_data().pinned_name.is_empty());
+    draw(window);
+    click(window, 1110., 650.);
+    assert!(app.get_collection_editor());
+    draw(window);
+    key(window, "Вечер");
+    key(window, Key::Return);
+    assert_eq!(app.get_active_section(), Section::Home);
+    assert_eq!(app.get_home_data().pinned_name, "Вечер");
+    app.invoke_edit(Edit::Member, 1, "Вечер".into());
+    window.set_size(PhysicalSize::new(780, 360));
+    render("small");
+    app.set_show_hero(false);
+    render("list-small");
+    app.set_show_hero(true);
+    app.set_editing_home(true);
+    render("editor-small");
+    app.set_editing_home(false);
+    window.set_size(PhysicalSize::new(1220, 790));
+    app.invoke_edit(Edit::Hide, 1, "".into());
+    let home = app.get_home_data();
+    assert_eq!(home.recent.row_count(), 2);
+    assert_eq!(home.notes.row_count(), 0);
+    assert_eq!(home.pinned.row_count(), 0);
+    app.invoke_edit(Edit::Hide, 1, "".into());
+    app.set_status_hint(Default::default());
+    for index in 0..5 {
+        app.invoke_edit(Edit::ToggleBlock, index, "".into());
+    }
+    assert_eq!(app.get_home_data().visible.row_count(), 0);
+    render("empty");
+    click(window, 1070., 40.);
+    draw(window);
+    click(window, 1000., 40.);
+    assert_eq!(app.get_home_data().visible.row_count(), 5);
+    assert!(app.get_home_data().pinned_name.is_empty());
+    draw(window);
+    click(window, 330., 530.);
+    click(window, 1108., 205.);
+    let first = app.get_home_data().blocks.row_data(0).unwrap();
+    assert_eq!(first.kind, HomeKind::Downloads);
+    draw(window);
+    click(window, 1055., 136.);
+    assert_eq!(app.get_home_data().visible.row_count(), 4);
+    click(window, 1150., 602.);
+    assert!(app.get_home_data().open_on_start);
+    render("configured");
+    click(window, 1095., 40.);
+    assert!(!app.get_editing_home());
+    assert!(receive.try_recv().is_err());
+    app.invoke_nav_clicked(Section::Library);
+    assert_eq!(app.get_home_data().blocks.row_count(), 0);
+}
+
 fn preview_local(
     app: &AppWindow,
     shared: &SharedLibrary,
@@ -224,7 +519,9 @@ fn preview_local(
         catalog.profile = Profile::default();
         personal::apply(app, &catalog.profile);
         catalog.root = folders.steam_root;
-        catalog.games = scan_installed_games(&folders.libraries);
+        let scan = scan_library(&folders.libraries);
+        catalog.games = scan.games;
+        catalog.remaining = scan.remaining;
         catalog.running = running_app_id();
         catalog.now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -300,3 +597,6 @@ fn preview_local(
     app.set_layout_mode(2);
     render("compact");
 }
+
+#[path = "dice_test.rs"]
+mod dice_test;

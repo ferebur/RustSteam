@@ -3,7 +3,24 @@ import { Action, NavItem, Toggle, Hint, Theme } from "controls.slint";
 import { Cover, Star, StatusBadge, GameEntry, GameStatus } from "games.slint";
 
 export struct Collection { name: string, count: int, member: bool }
-export enum Edit { favorite, hide, member, create, delete, note, preferences, reset }
+export enum Edit { favorite, hide, member, create, delete, note, preferences, reset,
+    toggle-block, block-up, block-down, pin-collection, create-pinned, toggle-start, reset-home }
+
+component StyleChoice inherits HorizontalLayout {
+    in property <string> title;
+    in property <[string]> choices;
+    in-out property <int> selected;
+    callback edited;
+    height: 36px;
+    spacing: 8px;
+    cross-axis-alignment: center;
+    Text { text: root.title; font-size: Theme.body-size; color: Theme.text; horizontal-stretch: 1; }
+    for name[i] in root.choices : Action {
+        label: name;
+        active: root.selected == i;
+        clicked => { root.selected = i; root.edited(); }
+    }
+}
 
 export component Appearance inherits Rectangle {
     in-out property <bool> show-art;
@@ -11,6 +28,9 @@ export component Appearance inherits Rectangle {
     in-out property <int> layout-mode;
     callback edited;
     callback reset;
+    in property <bool> available;
+    in property <string> message;
+    callback transfer(bool);
     background: Theme.panel;
     border-radius: 14px;
     VerticalLayout {
@@ -25,7 +45,7 @@ export component Appearance inherits Rectangle {
             height: 36px;
             spacing: 8px;
             cross-axis-alignment: center;
-            Text { text: "Тема"; font-size: 14px; color: Theme.text; horizontal-stretch: 1; }
+            Text { text: "Тема"; font-size: Theme.body-size; color: Theme.text; horizontal-stretch: 1; }
             for name[i] in ["Графит", "Полночь", "Чёрная"] : Action {
                 label: name;
                 active: Theme.palette-index == i;
@@ -36,7 +56,7 @@ export component Appearance inherits Rectangle {
             height: 36px;
             spacing: 10px;
             cross-axis-alignment: center;
-            Text { text: "Цвет акцента"; font-size: 14px; color: Theme.text; horizontal-stretch: 1; }
+            Text { text: "Цвет акцента"; font-size: Theme.body-size; color: Theme.text; horizontal-stretch: 1; }
             for name[i] in ["Мандарин", "Небо", "Мята", "Лаванда", "Роза", "Мёд"] : Rectangle {
                 height: 34px;
                 width: 34px;
@@ -70,13 +90,54 @@ export component Appearance inherits Rectangle {
             height: 36px;
             spacing: 8px;
             cross-axis-alignment: center;
-            Text { text: "Вид библиотеки"; font-size: 14px; color: Theme.text; horizontal-stretch: 1; }
+            Text { text: "Вид библиотеки"; font-size: Theme.body-size; color: Theme.text; horizontal-stretch: 1; }
+            Action {
+                icon: @image-url("icons/controller.svg");
+                label: root.width < 630px ? "" : "Диван";
+                square: root.width < 630px;
+                description: "Диван · управление геймпадом (F8)";
+                active: root.layout-mode == 3;
+                clicked => { root.layout-mode = 3; root.edited(); }
+            }
             for name[i] in ["Сетка", "Список", "Компактный"] : Action {
                 label: name;
                 active: root.layout-mode == i;
                 clicked => { root.layout-mode = i; root.edited(); }
             }
         }
+        StyleChoice {
+            title: "Шрифт";
+            choices: ["Segoe UI", "Arial", "Verdana"];
+            selected <=> Theme.font-index;
+            edited => { root.edited(); }
+        }
+        StyleChoice {
+            title: "Фон";
+            choices: ["Сплошной", "Глубина", "Акцент"];
+            selected <=> Theme.background-index;
+            edited => { root.edited(); }
+        }
+        StyleChoice {
+            title: "Отступы";
+            choices: ["Обычные", "Узкие", "Широкие"];
+            selected <=> Theme.spacing-index;
+            edited => { root.edited(); }
+        }
+        StyleChoice {
+            title: "Плотность игр";
+            choices: ["Обычная", "Выше", "Ниже"];
+            selected <=> Theme.density-index;
+            edited => { root.edited(); }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            cross-axis-alignment: center;
+            Text { text: "Файл темы"; color: Theme.text; horizontal-stretch: 1; }
+            Action { label: "Импорт"; enabled: root.available; clicked => { root.transfer(false); } }
+            Action { label: "Экспорт"; enabled: root.available; clicked => { root.transfer(true); } }
+        }
+        Hint { text: "%APPDATA%\\RustSteam\\theme.txt"; }
+        if root.message != "" : Hint { text: root.message; }
         Rectangle { height: 1px; background: Theme.line; }
         Toggle {
             label: "Баннер быстрого запуска";
@@ -95,6 +156,7 @@ export component Appearance inherits Rectangle {
 
 export component GameDetails inherits Rectangle {
     in property <GameEntry> game;
+    in property <bool> gamepad;
     in property <[Collection]> collections;
     in property <bool> editable;
     in-out property <string> note;
@@ -155,7 +217,7 @@ export component GameDetails inherits Rectangle {
                     height: 36px;
                     spacing: 8px;
                     alignment: start;
-                    Action { label: "Играть"; primary: true; icon: @image-url("icons/play.svg"); clicked => { root.launch(); } }
+                    Action { label: root.gamepad ? "Играть · A" : "Играть"; primary: true; icon: @image-url("icons/play.svg"); clicked => { root.launch(); } }
                     Star { width: 36px; enabled: root.editable; favorite: root.game.favorite; clicked => { root.edit(Edit.favorite, root.game.app-id, ""); } }
                     Action { label: "В Steam"; icon: @image-url("icons/external.svg"); clicked => { root.steam(); } }
                     Action { label: "Папка"; icon: @image-url("icons/folder.svg"); clicked => { root.folder(); } }
@@ -223,6 +285,7 @@ export component CollectionDialog inherits Rectangle {
     in property <string> error;
     in property <string> remove-name;
     in property <bool> adding-game;
+    in property <bool> pinning;
     callback confirm(string);
     callback close;
     private property <string> name;
@@ -251,7 +314,8 @@ export component CollectionDialog inherits Rectangle {
             Action { label: "Отмена"; clicked => { root.close(); } }
             Action {
                 primary: true;
-                label: root.removing ? "Удалить" : root.adding-game ? "Создать и добавить" : "Создать";
+                label: root.removing ? "Удалить" : root.pinning ? "Создать и закрепить"
+                    : root.adding-game ? "Создать и добавить" : "Создать";
                 enabled: root.removing || root.name != "";
                 clicked => { root.confirm(root.name); }
             }

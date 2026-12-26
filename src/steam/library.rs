@@ -22,6 +22,7 @@
 //! Everything in this module is pure: parsing works on a `&str` only, with no
 //! filesystem or registry access.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -55,13 +56,15 @@ impl fmt::Display for ParseError {
 impl std::error::Error for ParseError {}
 
 /// A parsed VDF value: a string or a nested object of entries.
+type Entries<'a> = Vec<(&'a str, Value<'a>)>;
+
 #[derive(Debug)]
-enum Value {
-    Str(String),
-    Obj(Vec<(String, Value)>),
+enum Value<'a> {
+    Str(&'a str),
+    Obj(Entries<'a>),
 }
 
-impl Value {
+impl Value<'_> {
     fn as_str(&self) -> Option<&str> {
         match self {
             Value::Str(value) => Some(value),
@@ -72,10 +75,10 @@ impl Value {
 
 /// A lexical token. Commas are skipped by the tokenizer like whitespace.
 #[derive(Debug)]
-pub(crate) enum Token {
+pub(crate) enum Token<'a> {
     OpenBrace,
     CloseBrace,
-    Str(String),
+    Str(Cow<'a, str>),
 }
 
 /// Parses the content of `libraryfolders.vdf` and returns the library paths
@@ -117,7 +120,7 @@ pub fn parse_library_folders(vdf: &str) -> Result<Vec<PathBuf>, ParseError> {
 
 /// Extracts `path` values from the entries of a `"libraryfolders"` object.
 /// Entries that are objects without a `"path"` field are skipped.
-fn collect_paths(entries: &[(String, Value)]) -> Vec<PathBuf> {
+fn collect_paths(entries: &[(&str, Value<'_>)]) -> Vec<PathBuf> {
     entries
         .iter()
         .filter_map(|(_, value)| match value {
@@ -136,7 +139,7 @@ fn is_numeric_key(key: &str) -> bool {
 }
 
 /// Splits VDF text into tokens, unescaping quoted strings.
-pub(crate) fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
+pub(crate) fn tokenize(input: &str) -> Result<Vec<Token<'_>>, ParseError> {
     let bytes = input.as_bytes();
     let mut tokens = Vec::new();
     let mut i = 0;
@@ -172,67 +175,46 @@ pub(crate) fn tokenize(input: &str) -> Result<Vec<Token>, ParseError> {
 /// Returns the unescaped value and the byte index just after the closing
 /// quote. The escapes `\\`, `\"`, `\n`, `\r`, `\t` are resolved; any other
 /// escape keeps the character that follows the backslash.
-fn read_string(input: &str, start: usize) -> Result<(String, usize), ParseError> {
-    let bytes = input.as_bytes();
-    let mut value = String::new();
-    let mut i = start;
+fn read_string(input: &str, start: usize) -> Result<(Cow<'_, str>, usize), ParseError> {
+    let mut decoded: Option<String> = None;
+    let mut start = start;
     loop {
-        if i >= bytes.len() {
-            return Err(ParseError::UnexpectedEof);
-        }
-        match bytes[i] {
-            b'"' => return Ok((value, i + 1)),
-            b'\\' => {
-                i += 1;
-                if i >= bytes.len() {
-                    return Err(ParseError::UnexpectedEof);
+        // ASCII delimiter bytes cannot occur inside a multi-byte UTF-8 character.
+        let end = start
+            + input.as_bytes()[start..]
+                .iter()
+                .position(|&b| b == b'"' || b == b'\\')
+                .ok_or(ParseError::UnexpectedEof)?;
+        let chunk = &input[start..end];
+        if input.as_bytes()[end] == b'"' {
+            let value = match decoded {
+                Some(mut buf) => {
+                    buf.push_str(chunk);
+                    Cow::Owned(buf)
                 }
-                match bytes[i] {
-                    b'\\' => {
-                        value.push('\\');
-                        i += 1;
-                    }
-                    b'"' => {
-                        value.push('"');
-                        i += 1;
-                    }
-                    b'n' => {
-                        value.push('\n');
-                        i += 1;
-                    }
-                    b'r' => {
-                        value.push('\r');
-                        i += 1;
-                    }
-                    b't' => {
-                        value.push('\t');
-                        i += 1;
-                    }
-                    _ => {
-                        let ch = input[i..]
-                            .chars()
-                            .next()
-                            .expect("slice starts inside the string");
-                        value.push(ch);
-                        i += ch.len_utf8();
-                    }
-                }
-            }
-            _ => {
-                let ch = input[i..]
-                    .chars()
-                    .next()
-                    .expect("slice starts inside the string");
-                value.push(ch);
-                i += ch.len_utf8();
-            }
+                None => Cow::Borrowed(chunk),
+            };
+            return Ok((value, end + 1));
         }
+        let ch = input[end + 1..]
+            .chars()
+            .next()
+            .ok_or(ParseError::UnexpectedEof)?;
+        let buf = decoded.get_or_insert_with(String::new);
+        buf.push_str(chunk);
+        buf.push(match ch {
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            other => other,
+        });
+        start = end + 1 + ch.len_utf8();
     }
 }
 
 /// Parses the file root. Accepts both a bare sequence of key/value pairs (the
 /// usual Steam layout) and an object wrapped in braces.
-fn parse_root(tokens: &[Token]) -> Result<Vec<(String, Value)>, ParseError> {
+fn parse_root<'a>(tokens: &'a [Token<'_>]) -> Result<Entries<'a>, ParseError> {
     let mut pos = 0;
     if matches!(tokens.first(), Some(Token::OpenBrace)) {
         parse_object(tokens, &mut pos)
@@ -242,18 +224,18 @@ fn parse_root(tokens: &[Token]) -> Result<Vec<(String, Value)>, ParseError> {
 }
 
 /// Parses a brace-delimited object; `tokens[*pos]` must be the opening brace.
-fn parse_object(tokens: &[Token], pos: &mut usize) -> Result<Vec<(String, Value)>, ParseError> {
+fn parse_object<'a>(tokens: &'a [Token<'_>], pos: &mut usize) -> Result<Entries<'a>, ParseError> {
     *pos += 1;
     parse_entries(tokens, pos, true)
 }
 
 /// Parses key/value pairs until the end of input or, when `in_object` is set,
 /// until the closing brace.
-fn parse_entries(
-    tokens: &[Token],
+fn parse_entries<'a>(
+    tokens: &'a [Token<'_>],
     pos: &mut usize,
     in_object: bool,
-) -> Result<Vec<(String, Value)>, ParseError> {
+) -> Result<Entries<'a>, ParseError> {
     let mut entries = Vec::new();
     loop {
         match tokens.get(*pos) {
@@ -266,7 +248,7 @@ fn parse_entries(
             Some(Token::CloseBrace) => return Err(ParseError::UnexpectedChar('}')),
             Some(Token::OpenBrace) => return Err(ParseError::UnexpectedChar('{')),
             Some(Token::Str(key)) => {
-                let key = key.clone();
+                let key = key.as_ref();
                 *pos += 1;
                 let value = parse_value(tokens, pos)?;
                 entries.push((key, value));
@@ -276,12 +258,12 @@ fn parse_entries(
 }
 
 /// Parses a single value: a string or a nested object.
-fn parse_value(tokens: &[Token], pos: &mut usize) -> Result<Value, ParseError> {
+fn parse_value<'a>(tokens: &'a [Token<'_>], pos: &mut usize) -> Result<Value<'a>, ParseError> {
     match tokens.get(*pos) {
         None => Err(ParseError::UnexpectedEof),
         Some(Token::Str(value)) => {
             *pos += 1;
-            Ok(Value::Str(value.clone()))
+            Ok(Value::Str(value))
         }
         Some(Token::OpenBrace) => Ok(Value::Obj(parse_object(tokens, pos)?)),
         Some(Token::CloseBrace) => Err(ParseError::UnexpectedChar('}')),

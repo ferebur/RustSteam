@@ -5,14 +5,15 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use ruststeam::profile::Profile;
+use ruststeam::home::Block;
+use ruststeam::profile::{Profile, Style, ThemePreset};
 use ruststeam::steam::manifest::InstalledGame;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use super::catalog::{last_played, spotlight, toggle, Catalog};
 use super::{
-    lock_games, path_text, to_game_entry, AppWindow, Art, Collection, Edit, GameEntry, Scope,
-    SharedLibrary,
+    format_size, lock_games, path_text, to_game_entry, AppWindow, Art, Collection, Edit, GameEntry,
+    HomeBlock, HomeData, HomeKind, HomeNote, Scope, Section, SharedLibrary,
 };
 
 enum WriteRequest {
@@ -39,6 +40,7 @@ pub(super) fn wire(
     library: &SharedLibrary,
     path: std::path::PathBuf,
 ) -> Result<Writer, slint::PlatformError> {
+    wire_theme(app, library, path.with_file_name("theme.txt"));
     let (send, receive) = mpsc::channel::<WriteRequest>();
     let source = library.clone();
     let weak = app.as_weak();
@@ -87,6 +89,15 @@ pub(super) fn wire(
         let Some(game) = catalog.game(id as u32) else {
             return;
         };
+        if app.get_active_section() == Section::Library {
+            if let Some(index) = app
+                .get_game_entries()
+                .iter()
+                .position(|row| row.app_id == id)
+            {
+                app.set_game_index(index as i32);
+            }
+        }
         app.set_selected_game(entry(&catalog, game));
         app.set_note_text(
             catalog
@@ -133,9 +144,11 @@ pub(super) fn wire(
                 };
                 toggle(ids, id);
             }
-            Edit::Create => match profile.create_collection(value.as_str()) {
+            Edit::Create | Edit::CreatePinned => match profile.create_collection(value.as_str()) {
                 Ok(name) => {
-                    if id != 0 {
+                    if action == Edit::CreatePinned {
+                        profile.home.pinned = Some(name);
+                    } else if id != 0 {
                         if let Some(ids) = profile.collections.get_mut(&name) {
                             ids.insert(id);
                         }
@@ -144,7 +157,7 @@ pub(super) fn wire(
                         app.set_collection_name(name.into());
                         app.set_search_text(Default::default());
                         app.set_filter(super::Filter::All);
-                        app.set_active_section(super::Section::Library);
+                        super::select_section(&app, Section::Library);
                     }
                     app.set_collection_editor(false);
                     app.set_collection_error(Default::default());
@@ -155,7 +168,7 @@ pub(super) fn wire(
                 }
             },
             Edit::Delete => {
-                profile.collections.remove(value.as_str());
+                profile.remove_collection(value.as_str());
                 app.set_collection_name(Default::default());
                 app.set_scope(Scope::All);
             }
@@ -171,7 +184,27 @@ pub(super) fn wire(
                 }
                 profile.set_note(id, value.as_str());
             }
+            Edit::ToggleBlock => profile.home.toggle(id as usize),
+            Edit::ToggleStart => profile.home.open_on_start = !profile.home.open_on_start,
+            Edit::BlockUp => profile.home.move_by(id as usize, -1),
+            Edit::BlockDown => profile.home.move_by(id as usize, 1),
+            Edit::PinCollection => {
+                profile.home.pinned = if value.is_empty() {
+                    None
+                } else if profile.collections.contains_key(value.as_str()) {
+                    Some(value.to_string())
+                } else {
+                    return;
+                };
+            }
+            Edit::ResetHome => profile.home = Default::default(),
             Edit::Preferences => {
+                profile.style = Style {
+                    font: app.get_font_index() as u8,
+                    background: app.get_background_index() as u8,
+                    spacing: app.get_spacing_index() as u8,
+                    density: app.get_density_index() as u8,
+                };
                 profile.accent = app.get_accent_index() as u8;
                 profile.theme = app.get_palette_index() as u8;
                 profile.layout = app.get_layout_mode() as u8;
@@ -180,6 +213,7 @@ pub(super) fn wire(
                 profile.show_art = app.get_show_art();
             }
             Edit::Reset => {
+                profile.style = Style::default();
                 profile.accent = 0;
                 profile.theme = 0;
                 profile.layout = 0;
@@ -226,17 +260,100 @@ pub(super) fn reset_art(app: &AppWindow, catalog: &Catalog) {
         .invoke_reset(path_text(catalog.root.as_deref()), catalog.profile.show_art);
 }
 
+/// Apply a loaded profile once, leaving an already selected section alone.
+pub(super) fn initialize(app: &AppWindow, catalog: &mut Catalog, profile: Profile) {
+    apply(app, &profile);
+    if profile.home.open_on_start
+        && app.get_active_section() == Section::Library
+        && app.get_scope() == Scope::All
+        && app.get_search_text().is_empty()
+    {
+        app.set_active_section(Section::Home);
+    }
+    catalog.profile = profile;
+    catalog.editable = true;
+    app.set_editable(true);
+    if app.get_active_section() == Section::Home {
+        render(app, catalog);
+    }
+}
+
 pub(super) fn apply(app: &AppWindow, profile: &Profile) {
-    app.set_accent_index(profile.accent.into());
-    app.set_palette_index(profile.theme.into());
+    apply_theme(app, profile.preset());
     app.set_layout_mode(profile.layout.into());
     app.set_sort_mode(profile.sort.into());
     app.set_show_hero(profile.show_hero);
     app.set_show_art(profile.show_art);
 }
 
+fn apply_theme(app: &AppWindow, preset: ThemePreset) {
+    app.set_accent_index(preset.accent.into());
+    app.set_palette_index(preset.palette.into());
+    app.set_font_index(preset.style.font.into());
+    app.set_background_index(preset.style.background.into());
+    app.set_spacing_index(preset.style.spacing.into());
+    app.set_density_index(preset.style.density.into());
+}
+
+fn wire_theme(app: &AppWindow, library: &SharedLibrary, path: std::path::PathBuf) {
+    let weak = app.as_weak();
+    let shared = library.clone();
+    app.on_transfer_theme(move |exporting| {
+        let Some(app) = weak.upgrade() else { return };
+        if !app.get_editable() || app.get_theme_busy() {
+            return;
+        }
+        let preset = lock_games(&shared).profile.preset();
+        let path = path.clone();
+        let weak = app.as_weak();
+        app.set_theme_busy(true);
+        app.set_theme_message("Работа с файлом…".into());
+        let task = std::thread::Builder::new()
+            .name("theme".into())
+            .spawn(move || {
+                let result = if exporting {
+                    preset.export(&path).map(|()| None)
+                } else {
+                    ThemePreset::import(&path).map(Some)
+                };
+                let _ = weak.upgrade_in_event_loop(move |app| {
+                    app.set_theme_busy(false);
+                    let message = match result {
+                        Ok(Some(theme)) if app.get_editable() => {
+                            apply_theme(&app, theme);
+                            app.invoke_edit(Edit::Preferences, 0, Default::default());
+                            "Тема применена."
+                        }
+                        Ok(Some(_)) => "Профиль недоступен для записи.",
+                        Ok(None) => "Тема сохранена в theme.txt.",
+                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                            "Переименуйте существующий theme.txt перед экспортом."
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                            "Файл theme.txt не найден."
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                            "Файл темы повреждён или версия не поддерживается."
+                        }
+                        Err(_) => "Ошибка доступа к файлу темы.",
+                    };
+                    app.set_theme_message(message.into());
+                });
+            });
+        if task.is_err() {
+            app.set_theme_busy(false);
+            app.set_theme_message("Не удалось запустить обработку темы.".into());
+        }
+    });
+}
+
 fn entry(catalog: &Catalog, game: &InstalledGame) -> GameEntry {
     let mut entry = to_game_entry(game, catalog.running, catalog.now);
+    entry.streak = catalog
+        .streaks
+        .get(&game.app_id)
+        .copied()
+        .unwrap_or_default() as i32;
     entry.favorite = catalog.profile.favorites.contains(&game.app_id);
     entry.hidden = catalog.profile.hidden.contains(&game.app_id);
     entry.last_played = last_played(game.last_played, catalog.now).into();
@@ -268,13 +385,29 @@ fn render(app: &AppWindow, catalog: &Catalog) {
             .filter(|g| catalog.profile.hidden.contains(&g.app_id))
             .count() as i32,
     );
+    if app.get_active_section() == Section::Home {
+        app.set_home_data(home_data(catalog));
+    } else {
+        render_library(app, catalog);
+    }
+    if app.get_details_open() {
+        if let Some(game) = catalog.game(app.get_selected_game().app_id as u32) {
+            app.set_selected_game(entry(catalog, game));
+        } else {
+            app.set_details_open(false);
+        }
+    }
+    collections(app, catalog);
+}
+
+fn render_library(app: &AppWindow, catalog: &Catalog) {
     let visible = catalog.visible(
         app.get_scope(),
         &app.get_collection_name(),
         app.get_filter(),
         &app.get_search_text(),
     );
-    let featured = spotlight(&visible)
+    let featured = spotlight(&visible, &catalog.streaks)
         .into_iter()
         .map(|g| entry(catalog, g))
         .collect::<Vec<_>>();
@@ -295,13 +428,73 @@ fn render(app: &AppWindow, catalog: &Catalog) {
         .into_iter()
         .map(|game| entry(catalog, game))
         .collect::<Vec<_>>();
+    // Preserve identity through sorting, filtering, view changes and rescans.
+    let old_id = app.get_focused_id();
+    let index = if games.is_empty() {
+        -1
+    } else {
+        games.iter().position(|g| g.app_id == old_id).unwrap_or(0) as i32
+    };
     app.set_game_entries(ModelRc::new(VecModel::from(games)));
-    if app.get_details_open() {
-        if let Some(game) = catalog.game(app.get_selected_game().app_id as u32) {
-            app.set_selected_game(entry(catalog, game));
-        } else {
-            app.set_details_open(false);
+    app.set_game_index(index);
+}
+
+fn home_data(catalog: &Catalog) -> HomeData {
+    let profile = &catalog.profile;
+    let mut blocks = Vec::with_capacity(profile.home.blocks().len());
+    let mut visible = Vec::with_capacity(blocks.capacity());
+    for &(block, shown) in profile.home.blocks() {
+        let kind = match block {
+            Block::Recent => HomeKind::Recent,
+            Block::Downloads => HomeKind::Downloads,
+            Block::Friends => HomeKind::Friends,
+            Block::Notes => HomeKind::Notes,
+            Block::Collection => HomeKind::Collection,
+        };
+        blocks.push(HomeBlock { kind, shown });
+        if shown {
+            visible.push(kind);
         }
     }
-    collections(app, catalog);
+    let downloads = if visible.contains(&HomeKind::Downloads) {
+        let summary = profile.home_downloads(&catalog.games, catalog.running, &catalog.remaining);
+        match (summary.active, summary.waiting) {
+            (0, 0) => "Нет активных загрузок и ожидающих обновлений".into(),
+            (0, waiting) => format!("Ожидают обновления: {waiting}"),
+            (active, waiting) => format!(
+                "Активные: {active}   ·   Осталось {}   ·   Ожидают: {waiting}",
+                format_size(summary.remaining)
+            ),
+        }
+    } else {
+        String::new()
+    };
+    let preview = profile.home_preview(&catalog.games, &catalog.streaks);
+    let games = |items: Vec<&InstalledGame>| {
+        ModelRc::new(VecModel::from(
+            items
+                .into_iter()
+                .map(|g| entry(catalog, g))
+                .collect::<Vec<_>>(),
+        ))
+    };
+    let notes = preview
+        .notes
+        .into_iter()
+        .map(|(game, text)| HomeNote {
+            app_id: game.app_id as i32,
+            name: game.name.as_str().into(),
+            text: text.into(),
+        })
+        .collect::<Vec<_>>();
+    HomeData {
+        blocks: ModelRc::new(VecModel::from(blocks)),
+        visible: ModelRc::new(VecModel::from(visible)),
+        recent: games(preview.recent),
+        downloads: downloads.into(),
+        notes: ModelRc::new(VecModel::from(notes)),
+        pinned_name: profile.home.pinned.as_deref().unwrap_or_default().into(),
+        pinned: games(preview.pinned),
+        open_on_start: profile.home.open_on_start,
+    }
 }

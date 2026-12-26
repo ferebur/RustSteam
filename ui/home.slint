@@ -1,0 +1,274 @@
+import { ScrollView, ListView } from "std-widgets.slint";
+import { Action, EmptyState, Hint, NavItem, Theme, Toggle } from "controls.slint";
+import { GameEntry, GameRow, Spotlight } from "games.slint";
+import { Collection, Edit } from "personal.slint";
+
+export enum HomeKind { recent, downloads, friends, notes, collection }
+export struct HomeBlock { kind: HomeKind, shown: bool }
+export struct HomeNote { app-id: int, name: string, text: string }
+export struct HomeData {
+    blocks: [HomeBlock],
+    visible: [HomeKind],
+    recent: [GameEntry],
+    downloads: string,
+    notes: [HomeNote],
+    pinned-name: string,
+    pinned: [GameEntry],
+    open-on-start: bool,
+}
+
+component BlockIcon inherits Rectangle {
+    in property <HomeKind> kind;
+    height: 36px;
+    width: 36px;
+    border-radius: 10px;
+    background: Theme.accent.with-alpha(0.1);
+    Image {
+        width: 19px;
+        height: 19px;
+        colorize: Theme.accent;
+        source: root.kind == HomeKind.recent ? @image-url("icons/clock.svg")
+            : root.kind == HomeKind.downloads ? @image-url("icons/download.svg")
+            : root.kind == HomeKind.friends ? @image-url("icons/friends.svg")
+            : root.kind == HomeKind.notes ? @image-url("icons/note.svg") : @image-url("icons/folder.svg");
+    }
+}
+
+component Panel inherits Rectangle {
+    in property <HomeKind> kind;
+    in property <string> title;
+    in property <string> subtitle;
+    in property <string> button;
+    callback clicked;
+    background: Theme.panel;
+    border-radius: 14px;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 14px;
+            cross-axis-alignment: center;
+            BlockIcon { kind: root.kind; }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 4px;
+                Text {
+                    text: root.title;
+                    color: Theme.text;
+                    font-size: 16px;
+                    font-weight: 650;
+                    overflow: elide;
+                }
+                if root.subtitle != "" : Hint { text: root.subtitle; }
+            }
+            if root.button != "" : Action {
+                label: root.button;
+                icon: @image-url("icons/right.svg");
+                clicked => { root.clicked(); }
+            }
+        }
+        @children
+    }
+}
+
+export component HomePage inherits Rectangle {
+    in property <HomeData> data;
+    in property <[Collection]> collections;
+    in property <bool> editable;
+    in-out property <bool> editing;
+    in property <bool> show-hero;
+    in property <bool> busy;
+    in property <string> hint;
+    in property <bool> available;
+    callback edit(Edit, int, string);
+    callback library;
+    callback downloads;
+    callback chat;
+    callback collection(string);
+    callback create;
+    callback details(int);
+    callback launch(int);
+    callback update(int);
+    vertical-stretch: 1;
+
+    pure function title(kind: HomeKind) -> string {
+        return kind == HomeKind.recent ? "Недавние игры"
+            : kind == HomeKind.downloads ? "Загрузки"
+            : kind == HomeKind.friends ? "Друзья"
+            : kind == HomeKind.notes ? "Заметки" : "Закреплённая коллекция";
+    }
+
+    if root.editing : ScrollView {
+        VerticalLayout {
+            width: parent.width - 12px;
+            spacing: 8px;
+            alignment: start;
+            Hint { text: "Выберите блоки и меняйте их порядок стрелками. Изменения сохраняются автоматически."; }
+            for block[i] in root.data.blocks : Rectangle {
+                background: Theme.panel;
+                border-radius: 12px;
+                height: 60px;
+                HorizontalLayout {
+                    cross-axis-alignment: center;
+                    padding-left: 14px;
+                    padding-right: 14px;
+                    spacing: 12px;
+                    BlockIcon { kind: block.kind; }
+                    Toggle {
+                        horizontal-stretch: 1;
+                        label: root.title(block.kind);
+                        checked: block.shown;
+                        toggled => { root.edit(Edit.toggle-block, i, ""); }
+                    }
+                    Action {
+                        square: true;
+                        icon: @image-url("icons/up.svg");
+                        enabled: i > 0;
+                        description: "Поднять блок «" + root.title(block.kind) + "»";
+                        clicked => { root.edit(Edit.block-up, i, ""); }
+                    }
+                    Action {
+                        square: true;
+                        icon: @image-url("icons/down.svg");
+                        enabled: i + 1 < root.data.blocks.length;
+                        description: "Опустить блок «" + root.title(block.kind) + "»";
+                        clicked => { root.edit(Edit.block-down, i, ""); }
+                    }
+                }
+            }
+            Panel {
+                kind: HomeKind.collection;
+                title: root.data.pinned-name == "" ? "Выберите коллекцию" : "Закреплено · " + root.data.pinned-name;
+                subtitle: root.collections.length == 0 ? "Создайте первую коллекцию и закрепите её здесь." : "";
+                button: root.collections.length == 0 ? "Создать" : root.data.pinned-name != "" ? "Открепить" : "";
+                clicked => {
+                    if root.collections.length == 0 { root.create(); }
+                    else { root.edit(Edit.pin-collection, 0, ""); }
+                }
+                if root.collections.length > 0 : ListView {
+                    height: min(4, root.collections.length) * 40px;
+                    for item in root.collections : NavItem {
+                        label: item.name;
+                        count: item.count;
+                        active: root.data.pinned-name == item.name;
+                        icon: self.active ? @image-url("icons/check.svg") : @image-url("icons/folder.svg");
+                        clicked => { root.edit(Edit.pin-collection, 0, item.name); }
+                    }
+                }
+            }
+            HorizontalLayout {
+                padding: 14px;
+                Toggle {
+                    label: "Открывать главную при запуске";
+                    checked: root.data.open-on-start;
+                    toggled => { root.edit(Edit.toggle-start, 0, ""); }
+                }
+            }
+        }
+    }
+
+    if !root.editing && root.data.visible.length == 0 : EmptyState {
+        icon: @image-url("icons/home.svg");
+        message: root.busy ? "Загружаем главную…" : "Все блоки скрыты. Нажмите «Настроить», чтобы вернуть их.";
+    }
+    if !root.editing && root.data.visible.length > 0 : ScrollView {
+        VerticalLayout {
+            width: parent.width - 12px;
+            spacing: Theme.gap;
+            alignment: start;
+            for block in root.data.visible : VerticalLayout {
+                if block == HomeKind.recent && root.data.recent.length > 0 && root.show-hero : Spotlight {
+                    private property <int> slide;
+                    height: root.height < 450px ? 166px : 212px;
+                    count: root.data.recent.length;
+                    index: min(self.slide, max(0, self.count - 1));
+                    game: root.data.recent[self.index];
+                    editable: root.editable;
+                    step(delta) => { self.slide = mod(self.index + self.count + delta, max(1, self.count)); }
+                    launch => { root.launch(self.game.app-id); }
+                    details => { root.details(self.game.app-id); }
+                    update => { root.update(self.game.app-id); }
+                    favorite => { root.edit(Edit.favorite, self.game.app-id, ""); }
+                }
+                if block == HomeKind.recent && (root.data.recent.length == 0 || !root.show-hero) : Panel {
+                    kind: block;
+                    title: root.title(self.kind);
+                    subtitle: root.data.recent.length > 0 ? "" : root.busy ? "Проверяем библиотеки…"
+                        : root.hint != "" ? root.hint : "Пока нет истории запусков";
+                    button: "В библиотеку";
+                    clicked => { root.library(); }
+                    for entry in root.data.recent : GameRow {
+                        game: entry;
+                        editable: root.editable;
+                        launch => { root.launch(self.game.app-id); }
+                        details => { root.details(self.game.app-id); }
+                        update => { root.update(self.game.app-id); }
+                        favorite => { root.edit(Edit.favorite, self.game.app-id, ""); }
+                    }
+                }
+                if block == HomeKind.downloads : Panel {
+                    kind: block;
+                    title: root.title(self.kind);
+                    subtitle: root.available ? root.data.downloads : root.busy ? "Проверяем загрузки…" : root.hint;
+                    button: "К загрузкам";
+                    clicked => { root.downloads(); }
+                }
+                if block == HomeKind.friends : Panel {
+                    kind: block;
+                    title: root.title(self.kind);
+                    subtitle: "Список друзей и переписка в Steam";
+                    button: "Открыть чат";
+                    clicked => { root.chat(); }
+                }
+                if block == HomeKind.notes : Panel {
+                    kind: block;
+                    title: root.title(self.kind);
+                    subtitle: root.data.notes.length == 0 ? "Добавьте заметку в карточке игры" : "";
+                    button: root.data.notes.length == 0 ? "В библиотеку" : "";
+                    clicked => { root.library(); }
+                    for note in root.data.notes : Rectangle {
+                        height: 40px;
+                        border-radius: 8px;
+                        background: hit.has-hover ? Theme.raised : Theme.sidebar;
+                        hit := TouchArea { mouse-cursor: pointer; clicked => { root.details(note.app-id); } }
+                        HorizontalLayout {
+                            padding-left: 12px; padding-right: 4px;
+                            cross-axis-alignment: center;
+                            spacing: 12px;
+                            Text { text: note.name; color: Theme.text; font-weight: 600; width: min(210px, root.width * 0.3); overflow: elide; }
+                            Text { text: note.text; color: Theme.muted; horizontal-stretch: 1; overflow: elide; }
+                            Action {
+                                square: true; tab: true;
+                                description: "Открыть заметку · " + note.name;
+                                icon: @image-url("icons/right.svg");
+                                clicked => { root.details(note.app-id); }
+                            }
+                        }
+                    }
+                }
+                if block == HomeKind.collection : Panel {
+                    kind: block;
+                    title: root.data.pinned-name == "" ? root.title(self.kind) : root.data.pinned-name;
+                    subtitle: root.data.pinned-name == "" ? "Закрепите любимую подборку на главной"
+                        : root.data.pinned.length == 0 ? "Нет доступных игр" : "";
+                    button: root.data.pinned-name != "" ? "К коллекции" : !root.editable ? ""
+                        : root.collections.length > 0 ? "Выбрать" : "Создать";
+                    clicked => {
+                        if root.data.pinned-name != "" { root.collection(root.data.pinned-name); }
+                        else if root.collections.length > 0 { root.editing = true; }
+                        else { root.create(); }
+                    }
+                    for entry in root.data.pinned : GameRow {
+                        game: entry;
+                        compact: true;
+                        editable: root.editable;
+                        launch => { root.launch(self.game.app-id); }
+                        details => { root.details(self.game.app-id); }
+                        update => { root.update(self.game.app-id); }
+                        favorite => { root.edit(Edit.favorite, self.game.app-id, ""); }
+                    }
+                }
+            }
+        }
+    }
+}

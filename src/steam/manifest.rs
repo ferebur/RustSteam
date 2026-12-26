@@ -20,7 +20,7 @@
 //! [`scan_installed_games`] walks the given library folders, collects the
 //! manifests of fully installed games and returns them sorted by name.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 
@@ -61,10 +61,68 @@ pub struct AppManifest {
 }
 
 impl AppManifest {
+    /// Resolve placeholders only during scans, keeping parsing free of I/O.
+    pub(super) fn resolve_name(&mut self) {
+        self.resolve_name_with(registered_name);
+    }
+
+    fn resolve_name_with(&mut self, lookup: impl FnOnce(u32) -> Option<String>) {
+        if !needs_name(&self.name, self.app_id) {
+            return;
+        }
+        if let Some(title) = lookup(self.app_id) {
+            self.name = title;
+        } else if self.app_id == 4000 {
+            // The folder "GarrysMod" loses both punctuation and spacing.
+            self.name = "Garry's Mod".into();
+        } else if !needs_name(&self.install_dir, self.app_id) {
+            self.name.clone_from(&self.install_dir);
+        }
+    }
+
     /// A game counts as fully installed when bit 4 of `StateFlags` is set.
     fn is_fully_installed(&self) -> bool {
         self.state_flags & STATE_FLAGS_FULLY_INSTALLED != 0
     }
+
+    /// Only a job in progress with a known total can report a remainder.
+    pub(super) fn active_remaining(&self) -> Option<u64> {
+        (super::status::update_in_progress(self.state_flags) && self.bytes_to_download > 0)
+            .then(|| self.bytes_to_download.saturating_sub(self.bytes_downloaded))
+    }
+}
+
+fn needs_name(name: &str, app_id: u32) -> bool {
+    let name = name.trim();
+    name.is_empty()
+        || name.split_once('_').is_some_and(|(prefix, id)| {
+            prefix.eq_ignore_ascii_case("appid") && id.parse::<u32>() == Ok(app_id)
+        })
+}
+
+#[cfg(windows)]
+fn registered_name(app_id: u32) -> Option<String> {
+    let read = |root: &winreg::RegKey, path: String, field: &str| {
+        let title: String = root.open_subkey(path).ok()?.get_value(field).ok()?;
+        (!needs_name(&title, app_id)).then_some(title)
+    };
+    read(
+        winreg::HKCU,
+        format!(r"Software\Valve\Steam\Apps\{app_id}"),
+        "Name",
+    )
+    .or_else(|| {
+        read(
+            winreg::HKLM,
+            format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Steam App {app_id}"),
+            "DisplayName",
+        )
+    })
+}
+
+#[cfg(not(windows))]
+fn registered_name(_: u32) -> Option<String> {
+    None
 }
 
 /// A game found in a library, together with the library it lives in.
@@ -112,7 +170,6 @@ pub fn most_recent_game(games: &[InstalledGame]) -> Option<&InstalledGame> {
 /// strings in the file; unparsable optional numbers fall back to `0` / `None`.
 pub fn parse_app_manifest(acf: &str) -> Result<AppManifest, ParseError> {
     let tokens = tokenize(acf)?;
-    let fields = app_state_fields(&tokens)?;
 
     let mut app_id: Option<u32> = None;
     let mut name: Option<String> = None;
@@ -124,13 +181,13 @@ pub fn parse_app_manifest(acf: &str) -> Result<AppManifest, ParseError> {
     let mut bytes_to_download = 0u64;
     let mut bytes_downloaded = 0u64;
 
-    for (key, value) in &fields {
+    visit_app_state_fields(&tokens, |key, value| {
         if key.eq_ignore_ascii_case("appid") {
             app_id = value.parse().ok();
         } else if key.eq_ignore_ascii_case("name") {
-            name = Some(value.clone());
+            name = Some(value.to_owned());
         } else if key.eq_ignore_ascii_case("installdir") {
-            install_dir = Some(value.clone());
+            install_dir = Some(value.to_owned());
         } else if key.eq_ignore_ascii_case("sizeondisk") {
             size_on_disk = value.parse().unwrap_or(0);
         } else if key.eq_ignore_ascii_case("lastplayed") {
@@ -144,7 +201,7 @@ pub fn parse_app_manifest(acf: &str) -> Result<AppManifest, ParseError> {
         } else if key.eq_ignore_ascii_case("bytesdownloaded") {
             bytes_downloaded = value.parse().unwrap_or(0);
         }
-    }
+    })?;
 
     Ok(AppManifest {
         app_id: app_id.ok_or(ParseError::InvalidEntry("appid"))?,
@@ -166,7 +223,21 @@ pub fn parse_app_manifest(acf: &str) -> Result<AppManifest, ParseError> {
 /// set, deduplicates by app id (the first occurrence wins) and returns the
 /// result sorted by name, case-insensitively.
 pub fn scan_installed_games(libraries: &[PathBuf]) -> Vec<InstalledGame> {
+    scan_library(libraries).games
+}
+
+/// One pass over the manifests for both the library and the home page.
+#[derive(Debug, Default)]
+pub struct LibraryScan {
+    pub games: Vec<InstalledGame>,
+    /// Bytes left per active app, including games still being installed.
+    pub remaining: BTreeMap<u32, u64>,
+}
+
+/// Collect active jobs before filtering out incomplete installations.
+pub fn scan_library(libraries: &[PathBuf]) -> LibraryScan {
     let mut games = Vec::new();
+    let mut remaining = BTreeMap::new();
     let mut seen_app_ids = HashSet::new();
 
     for library in libraries {
@@ -185,12 +256,16 @@ pub fn scan_installed_games(libraries: &[PathBuf]) -> Vec<InstalledGame> {
             let Ok(content) = fs::read_to_string(&path) else {
                 continue;
             };
-            let Ok(manifest) = parse_app_manifest(&content) else {
+            let Ok(mut manifest) = parse_app_manifest(&content) else {
                 continue;
             };
+            if let Some(bytes) = manifest.active_remaining() {
+                remaining.entry(manifest.app_id).or_insert(bytes);
+            }
             if !manifest.is_fully_installed() || !seen_app_ids.insert(manifest.app_id) {
                 continue;
             }
+            manifest.resolve_name();
             games.push(InstalledGame {
                 app_id: manifest.app_id,
                 name: manifest.name,
@@ -206,14 +281,17 @@ pub fn scan_installed_games(libraries: &[PathBuf]) -> Vec<InstalledGame> {
     }
 
     games.sort_by_key(|game| game.name.to_lowercase());
-    games
+    LibraryScan { games, remaining }
 }
 
-/// Collects the string fields of the `"AppState"` object.
+/// Visits the string fields of the `"AppState"` object.
 ///
 /// Nested objects (unknown to RustSteam) are skipped; the first key without
 /// a string value ends the collection.
-fn app_state_fields(tokens: &[Token]) -> Result<Vec<(String, String)>, ParseError> {
+fn visit_app_state_fields(
+    tokens: &[Token<'_>],
+    mut field: impl FnMut(&str, &str),
+) -> Result<(), ParseError> {
     let key_index = tokens
         .iter()
         .position(
@@ -232,17 +310,15 @@ fn app_state_fields(tokens: &[Token]) -> Result<Vec<(String, String)>, ParseErro
         None => return Err(ParseError::MissingRootKey),
     }
 
-    let mut fields = Vec::new();
     while let Some(token) = tokens.get(pos) {
         match token {
             Token::CloseBrace => break,
             Token::OpenBrace => skip_object(tokens, &mut pos),
             Token::Str(key) => {
-                let key = key.clone();
                 pos += 1;
                 match tokens.get(pos) {
                     Some(Token::Str(value)) => {
-                        fields.push((key, value.clone()));
+                        field(key, value);
                         pos += 1;
                     }
                     Some(Token::OpenBrace) => skip_object(tokens, &mut pos),
@@ -251,11 +327,11 @@ fn app_state_fields(tokens: &[Token]) -> Result<Vec<(String, String)>, ParseErro
             }
         }
     }
-    Ok(fields)
+    Ok(())
 }
 
 /// Skips a balanced object; `tokens[*pos]` must be the opening brace.
-fn skip_object(tokens: &[Token], pos: &mut usize) {
+fn skip_object(tokens: &[Token<'_>], pos: &mut usize) {
     let mut depth = 0;
     while let Some(token) = tokens.get(*pos) {
         match token {
@@ -291,6 +367,32 @@ mod tests {
     }
 
     #[test]
+    fn resolves_only_matching_placeholders_and_preserves_install_dir() {
+        let mut game = parse_app_manifest(&manifest_acf(570, "appid_570", 4)).unwrap();
+        game.install_dir = "dota 2 beta".into();
+        game.resolve_name_with(|id| {
+            assert_eq!(id, 570);
+            Some("Dota 2".into())
+        });
+        assert_eq!(game.name, "Dota 2");
+        assert_eq!(game.install_dir, "dota 2 beta");
+        game.resolve_name_with(|_| panic!("real names must skip registry access"));
+        game.name = "appid_123".into();
+        game.resolve_name_with(|_| panic!("unrelated ID"));
+    }
+
+    #[test]
+    fn resolves_names_without_registry_data() {
+        let mut game = parse_app_manifest(&manifest_acf(1118200, "APPID_1118200", 4)).unwrap();
+        game.install_dir = "People Playground".into();
+        game.resolve_name_with(|_| None);
+        assert_eq!(game.name, "People Playground");
+        let mut gmod = parse_app_manifest(&manifest_acf(4000, "appid_4000", 4)).unwrap();
+        gmod.resolve_name_with(|_| None);
+        assert_eq!(gmod.name, "Garry's Mod");
+    }
+
+    #[test]
     fn parses_typical_manifest() {
         let acf = r#""AppState"
 {
@@ -320,6 +422,23 @@ mod tests {
             }
         );
         assert!(manifest.is_fully_installed());
+    }
+
+    #[test]
+    fn escaped_unicode_duplicate_and_nested_fields_keep_their_meaning() {
+        let acf = r#""AppState" {
+            "appid" "12" "name" "old" "NAME" "Café \"冬\"\\\Ж\t"
+            "installdir" "été" "nested" { "name" "ignored" "nested2" { "appid" "0" } }
+        }"#;
+        let game = parse_app_manifest(acf).unwrap();
+        assert_eq!(game.name, "Café \"冬\"\\Ж\t");
+        assert_eq!(game.install_dir, "été");
+        assert_eq!(game.app_id, 12);
+        // A malformed token is rejected even after the requested object.
+        assert_eq!(
+            parse_app_manifest(&format!("{acf} \"bad\\")),
+            Err(ParseError::UnexpectedEof)
+        );
     }
 
     #[test]

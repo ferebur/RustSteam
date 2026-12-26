@@ -17,16 +17,13 @@ use crate::steam::manifest::parse_app_manifest;
 const STEAM_APPS_DIR: &str = "steamapps";
 const MANIFEST_PREFIX: &str = "appmanifest_";
 const MANIFEST_SUFFIX: &str = ".acf";
-/// Bits in `StateFlags` for the stages of an in-progress update
-/// (start, running, paused).
-const STATE_FLAGS_UPDATE_IN_PROGRESS: u32 = 256 | 512 | 1024;
 
 /// A game Steam is currently downloading.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ActiveDownload {
     /// Steam application id.
     pub app_id: u32,
-    /// Display name from the manifest.
+    /// Resolved display name.
     pub name: String,
     /// Library the download goes to.
     pub library: PathBuf,
@@ -90,16 +87,16 @@ pub fn scan_download_queue(libraries: &[PathBuf], running: Option<u32>) -> Downl
             let Ok(content) = fs::read_to_string(&path) else {
                 continue;
             };
-            let Ok(manifest) = parse_app_manifest(&content) else {
+            let Ok(mut manifest) = parse_app_manifest(&content) else {
                 continue;
             };
             let waiting =
                 super::status::waiting_for_update(manifest.app_id, manifest.state_flags, running);
-            let active = manifest.state_flags & STATE_FLAGS_UPDATE_IN_PROGRESS != 0
-                && manifest.bytes_to_download > 0;
+            let active = manifest.active_remaining().is_some();
             if !(waiting || active) || !seen_app_ids.insert(manifest.app_id) {
                 continue;
             }
+            manifest.resolve_name();
             if waiting {
                 queue.waiting.push(PendingUpdate {
                     app_id: manifest.app_id,
@@ -218,6 +215,9 @@ mod tests {
         assert_eq!(queue.active.len(), 2);
         assert_eq!(queue.waiting.len(), 1);
         assert_eq!(queue.waiting[0].app_id, 12);
+        let scan = crate::steam::manifest::scan_library(&[root.clone(), root.clone()]);
+        assert_eq!(scan.remaining, [(10, 750), (11, 0)].into());
+        assert_eq!(scan.games.len(), 2);
         fs::remove_dir_all(&root).unwrap();
     }
 

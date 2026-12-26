@@ -2,6 +2,7 @@
 //! The versioned UTF-8 format uses tab-separated fields and an end marker.
 //! A damaged or newer file must not be replaced with an empty profile.
 
+use crate::home::HomeLayout;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
@@ -12,15 +13,126 @@ const HEADER: &str = "RustSteam/1";
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_NAME: usize = 48;
 
+/// Portable visual preferences. No external resources or game data.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Style {
+    pub font: u8,
+    pub background: u8,
+    pub spacing: u8,
+    pub density: u8,
+}
+
+impl Style {
+    fn validate(self) -> io::Result<()> {
+        if [self.font, self.background, self.spacing, self.density]
+            .into_iter()
+            .any(|v| v > 2)
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+
+    fn encode(self) -> String {
+        format!(
+            "{}\t{}\t{}\t{}",
+            self.font, self.background, self.spacing, self.density
+        )
+    }
+
+    fn parse(data: &str) -> io::Result<Self> {
+        let mut fields = data.split('\t');
+        let mut number = || {
+            fields
+                .next()
+                .ok_or_else(invalid)?
+                .parse::<u8>()
+                .map_err(|_| invalid())
+        };
+        let style = Self {
+            font: number()?,
+            background: number()?,
+            spacing: number()?,
+            density: number()?,
+        };
+        if fields.next().is_some() {
+            return Err(invalid());
+        }
+        style.validate()?;
+        Ok(style)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ThemePreset {
+    pub accent: u8,
+    pub palette: u8,
+    pub style: Style,
+}
+
+impl ThemePreset {
+    fn validate(self) -> io::Result<()> {
+        if self.accent > 5 || self.palette > 2 {
+            return Err(invalid());
+        }
+        self.style.validate()
+    }
+
+    pub fn export(self, path: &Path) -> io::Result<()> {
+        self.validate()?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut file = File::create_new(path)?;
+        writeln!(
+            file,
+            "RustSteamTheme/1\t{}\t{}\t{}",
+            self.accent,
+            self.palette,
+            self.style.encode()
+        )?;
+        file.sync_all()
+    }
+
+    pub fn import(path: &Path) -> io::Result<Self> {
+        let mut data = String::new();
+        File::open(path)?.take(257).read_to_string(&mut data)?;
+        if data.len() > 256 || data.lines().count() != 1 {
+            return Err(invalid());
+        }
+        let mut fields = data.lines().next().ok_or_else(invalid)?.splitn(4, '\t');
+        if fields.next() != Some("RustSteamTheme/1") {
+            return Err(invalid());
+        }
+        let preset = Self {
+            accent: fields
+                .next()
+                .ok_or_else(invalid)?
+                .parse()
+                .map_err(|_| invalid())?,
+            palette: fields
+                .next()
+                .ok_or_else(invalid)?
+                .parse()
+                .map_err(|_| invalid())?,
+            style: Style::parse(fields.next().ok_or_else(invalid)?)?,
+        };
+        preset.validate()?;
+        Ok(preset)
+    }
+}
+
 /// Per-user preferences and game metadata, keyed by Steam app ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Profile {
     pub accent: u8,
     pub theme: u8,
+    pub style: Style,
     pub layout: u8,
     pub sort: u8,
     pub show_hero: bool,
     pub show_art: bool,
+    pub home: HomeLayout,
     pub favorites: BTreeSet<u32>,
     pub hidden: BTreeSet<u32>,
     pub collections: BTreeMap<String, BTreeSet<u32>>,
@@ -32,10 +144,12 @@ impl Default for Profile {
         Self {
             accent: 0,
             theme: 0,
+            style: Style::default(),
             layout: 0,
             sort: 0,
             show_hero: true,
             show_art: true,
+            home: HomeLayout::default(),
             favorites: BTreeSet::new(),
             hidden: BTreeSet::new(),
             collections: BTreeMap::new(),
@@ -45,6 +159,14 @@ impl Default for Profile {
 }
 
 impl Profile {
+    pub fn preset(&self) -> ThemePreset {
+        ThemePreset {
+            accent: self.accent,
+            palette: self.theme,
+            style: self.style,
+        }
+    }
+
     /// Return the exact key to use for future membership changes.
     pub fn create_collection(&mut self, name: &str) -> Result<String, String> {
         let name = name.trim();
@@ -59,6 +181,14 @@ impl Profile {
         }
         self.collections.insert(name.to_owned(), BTreeSet::new());
         Ok(name.to_owned())
+    }
+
+    /// Deleting a pinned collection must not attach a future namesake to Home.
+    pub fn remove_collection(&mut self, name: &str) {
+        self.collections.remove(name);
+        if self.home.pinned.as_deref() == Some(name) {
+            self.home.pinned = None;
+        }
     }
 
     /// Keep indentation and line breaks. Clearing the editor removes the note.
@@ -120,6 +250,16 @@ impl Profile {
         write_ids(&mut out, &self.favorites)?;
         write!(out, "hidden")?;
         write_ids(&mut out, &self.hidden)?;
+        if self.style != Style::default() {
+            writeln!(out, "style\t{}", self.style.encode())?;
+        }
+        if self.home != HomeLayout::default() {
+            write!(out, "home\t{}", self.home.open_on_start)?;
+            for &(block, shown) in self.home.blocks() {
+                write!(out, "\t{}{}", if shown { "" } else { "-" }, block.key())?;
+            }
+            writeln!(out, "\t{}", self.home.pinned.as_deref().unwrap_or_default())?;
+        }
         for (name, ids) in &self.collections {
             write!(out, "collection\t{name}")?;
             write_ids(&mut out, ids)?;
@@ -164,9 +304,19 @@ impl Profile {
         if prefs.next().is_some() {
             return Err(invalid());
         }
+        let mut has_style = false;
+        let mut has_home = false;
         for line in lines {
             let (kind, rest) = line.split_once('\t').ok_or_else(invalid)?;
             match kind {
+                "style" if !has_style => {
+                    profile.style = Style::parse(rest)?;
+                    has_style = true;
+                }
+                "home" if !has_home => {
+                    profile.home = HomeLayout::parse(rest).ok_or_else(invalid)?;
+                    has_home = true;
+                }
                 "collection" => {
                     let (name, ids) = parse_group(rest)?;
                     if profile.collections.insert(name.into(), ids).is_some() {
@@ -183,18 +333,28 @@ impl Profile {
                 _ => return Err(invalid()),
             }
         }
+        if let Some(name) = &profile.home.pinned {
+            validate_name(name).map_err(|_| invalid())?;
+            if !profile.collections.contains_key(name) {
+                profile.home.pinned = None;
+            }
+        }
         profile.validate()?;
         Ok(profile)
     }
 
     fn validate(&self) -> io::Result<()> {
-        if self.accent > 5
-            || self.theme > 2
-            || self.layout > 2
+        self.preset().validate()?;
+        if self.layout > 3
             || self.sort > 3
             || self.favorites.contains(&0)
             || self.hidden.contains(&0)
             || self.notes.contains_key(&0)
+            || self
+                .home
+                .pinned
+                .as_ref()
+                .is_some_and(|name| !self.collections.contains_key(name))
         {
             return Err(invalid());
         }
@@ -347,6 +507,12 @@ mod tests {
         let fixture = Fixture::new();
         let path = fixture.path();
         let mut profile = Profile {
+            style: Style {
+                font: 1,
+                background: 2,
+                spacing: 1,
+                density: 2,
+            },
             accent: 5,
             theme: 2,
             layout: 2,
@@ -372,6 +538,104 @@ mod tests {
         profile.set_note(400, " \t\n");
         assert!(!profile.notes.contains_key(&400));
         assert_eq!(profile.notes.len(), 1);
+    }
+
+    #[test]
+    fn home_layout_roundtrips_and_removing_a_collection_clears_the_pin() {
+        let fixture = Fixture::new();
+        let path = fixture.path();
+        let mut profile = Profile::default();
+        let name = profile.create_collection("Вечер 🎮").unwrap();
+        profile.home.pinned = Some(name.clone());
+        profile.home.open_on_start = true;
+        profile.home.toggle(1);
+        profile.home.move_by(1, -1);
+        profile.save(&path).unwrap();
+        let mut loaded = Profile::load(&path).unwrap();
+        assert_eq!(loaded, profile);
+        assert_eq!(
+            loaded.home.blocks()[0],
+            (crate::home::Block::Downloads, false)
+        );
+
+        loaded.remove_collection(&name);
+        loaded.create_collection(&name).unwrap();
+        assert_eq!(loaded.home.pinned, None);
+        loaded.save(&path).unwrap();
+        assert_eq!(Profile::load(&path).unwrap(), loaded);
+    }
+
+    #[test]
+    fn home_accepts_legacy_profiles_but_rejects_malformed_layouts() {
+        let parse = |extra: &str| {
+            Profile::parse(&format!(
+                "RustSteam/1\t0\t0\t0\t0\ttrue\ttrue\nfavorites\nhidden\n{extra}end\n"
+            ))
+        };
+        assert_eq!(parse("").unwrap().home, HomeLayout::default());
+        let row = "home\tfalse\trecent\tfriends\tnotes\tcollection\tdownloads\tMissing\n";
+        assert_eq!(parse(row).unwrap().home.pinned, None);
+        for bad in [
+            row.repeat(2),
+            row.replace("false", "invalid"),
+            row.replace("notes", "friends"),
+            row.replace("friends", "unknown"),
+            row.replace("friends\t", ""),
+            row.replace("Missing", "two\tnames"),
+        ] {
+            assert!(parse(&bad).is_err());
+        }
+    }
+
+    #[test]
+    fn couch_view_roundtrips_and_unknown_views_are_rejected() {
+        let fixture = Fixture::new();
+        let mut profile = Profile {
+            layout: 3,
+            ..Default::default()
+        };
+        profile.save(&fixture.path()).unwrap();
+        assert_eq!(Profile::load(&fixture.path()).unwrap(), profile);
+        profile.layout = 4;
+        assert!(profile.save(&fixture.path()).is_err());
+        assert_eq!(Profile::load(&fixture.path()).unwrap().layout, 3);
+    }
+
+    #[test]
+    fn theme_transfer_and_legacy_preferences() {
+        let legacy =
+            Profile::parse("RustSteam/1\t5\t2\t1\t0\ttrue\tfalse\nfavorites\t42\nhidden\nend\n")
+                .unwrap();
+        assert_eq!(legacy.style, Style::default());
+        assert!(legacy.favorites.contains(&42));
+        let fixture = Fixture::new();
+        let path = fixture.path().with_file_name("theme.txt");
+        let preset = ThemePreset {
+            style: Style {
+                font: 2,
+                background: 1,
+                spacing: 2,
+                density: 1,
+            },
+            ..legacy.preset()
+        };
+        preset.export(&path).unwrap();
+        assert_eq!(
+            legacy.preset().export(&path).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(ThemePreset::import(&path).unwrap(), preset);
+        for bad in [
+            "RustSteamTheme/2\t1\t0\t0\t0\t0\t0",
+            "RustSteamTheme/1\t6\t0\t0\t0\t0\t0",
+            "RustSteamTheme/1\t1\t0\t0\t3\t0\t0",
+            "RustSteamTheme/1\t1\t0\t0\t0\t0",
+            "RustSteamTheme/1\t1\t0\t0\t0\t0\t0\nextra",
+            &"0".repeat(257),
+        ] {
+            fs::write(&path, bad).unwrap();
+            assert!(ThemePreset::import(&path).is_err());
+        }
     }
 
     #[test]
