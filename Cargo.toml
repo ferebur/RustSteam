@@ -2,6 +2,7 @@
 name = "ruststeam"
 version = "0.1.0"
 edition = "2021"
+license = "MIT"
 description = "Lightweight gaming client for Windows"
 build = "build.rs"
 
