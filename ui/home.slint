@@ -1,11 +1,11 @@
 import { ScrollView, ListView } from "std-widgets.slint";
 import { Action, EmptyState, Hint, NavItem, Theme, Toggle } from "controls.slint";
 import { GameEntry, GameRow, Spotlight } from "games.slint";
-import { Collection, Edit } from "personal.slint";
+import { Collection, Edit, NoteCheck, DeleteNote } from "personal.slint";
 
 export enum HomeKind { recent, downloads, friends, notes, collection }
 export struct HomeBlock { kind: HomeKind, shown: bool }
-export struct HomeNote { app-id: int, name: string, text: string }
+export struct HomeNote { app-id: int, name: string, text: string, done: bool }
 export struct HomeData {
     blocks: [HomeBlock],
     visible: [HomeKind],
@@ -234,9 +234,17 @@ export component HomePage inherits Rectangle {
                         HorizontalLayout {
                             padding-left: 12px; padding-right: 4px;
                             cross-axis-alignment: center;
-                            spacing: 12px;
-                            Text { text: note.name; color: Theme.text; font-weight: 600; width: min(210px, root.width * 0.3); overflow: elide; }
+                            spacing: 8px;
+                            NoteCheck {
+                                title: note.name; done: note.done; enabled: root.editable;
+                                toggle => { root.edit(Edit.toggle-note, note.app-id, ""); }
+                            }
+                            Text { text: note.name; color: note.done ? Theme.muted : Theme.text; font-weight: 600; width: min(180px, root.width * 0.24); overflow: elide; }
                             Text { text: note.text; color: Theme.muted; horizontal-stretch: 1; overflow: elide; }
+                            DeleteNote {
+                                enabled: root.editable; title: note.name; game-id: note.app-id; note: note.text;
+                                remove => { root.edit(Edit.delete-note, note.app-id, ""); }
+                            }
                             Action {
                                 square: true; tab: true;
                                 description: "Открыть заметку · " + note.name;

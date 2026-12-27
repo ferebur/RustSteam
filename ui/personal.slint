@@ -4,7 +4,7 @@ import { Cover, Star, StatusBadge, GameEntry, GameStatus } from "games.slint";
 
 export struct Collection { name: string, count: int, member: bool }
 export enum FileTarget { cover, avatar, banner, logo, brand, wallpaper, theme, executable }
-export enum Edit { favorite, hide, member, create, delete, note, preferences, reset, design, wallpaper, brand,
+export enum Edit { favorite, hide, member, create, delete, note, toggle-note, delete-note, preferences, reset, design, wallpaper, brand,
     toggle-block, block-up, block-down, pin-collection, create-pinned, toggle-start, reset-home }
 
 component StyleChoice inherits HorizontalLayout {
@@ -198,6 +198,80 @@ component DesignField inherits HorizontalLayout {
     }
 }
 
+export component NoteCheck inherits Rectangle {
+    in property <bool> done;
+    in property <bool> enabled;
+    in property <string> title;
+    callback toggle;
+    width: 30px;
+    height: 30px;
+    accessible-role: checkbox;
+    accessible-label: (root.done ? "Снять отметку · " : "Выполнить заметку · ") + root.title;
+    accessible-enabled: root.enabled;
+    accessible-checked: root.done;
+    accessible-action-default => { if root.enabled { root.toggle(); } }
+    opacity: root.enabled ? 1 : 0.45;
+    Rectangle {
+        width: 18px; height: 18px; border-radius: 4px;
+        border-width: 1.5px;
+        border-color: keys.has-focus ? Theme.text : hit.has-hover || root.done ? Theme.accent : Theme.muted;
+        background: root.done ? Theme.accent : transparent;
+        if root.done : Image { width: 14px; height: 14px; source: @image-url("icons/check.svg"); colorize: #101218; }
+    }
+    hit := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { keys.focus(); root.toggle(); }
+    }
+    keys := FocusScope {
+        width: 0px;
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                if !event.repeat { root.toggle(); }
+                return accept;
+            }
+            return reject;
+        }
+    }
+}
+
+export component DeleteNote inherits HorizontalLayout {
+    in property <int> game-id;
+    in property <string> title;
+    in property <bool> enabled;
+    in property <string> note;
+    callback remove;
+    private property <bool> confirming;
+    changed game-id => { root.confirming = false; }
+    changed note => { root.confirming = false; }
+    alignment: end;
+    spacing: 6px;
+    height: 32px;
+    horizontal-stretch: 0;
+    if root.confirming : Action {
+        height: 32px;
+        label: "Отмена";
+        clicked => { root.confirming = false; }
+    }
+    Action {
+        height: 32px;
+        square: !root.confirming;
+        tab: !root.confirming;
+        enabled: root.enabled;
+        icon: @image-url("icons/trash.svg");
+        label: root.confirming ? "Удалить" : "";
+        description: (root.confirming ? "Подтвердить удаление · " : "Удалить заметку · ") + root.title;
+        icon-color: root.confirming ? #ff9a87 : Theme.muted;
+        clicked => {
+            if root.confirming {
+                root.confirming = false;
+                root.remove();
+            } else { root.confirming = true; }
+        }
+    }
+}
+
 export component GameDetails inherits Rectangle {
     callback browse(FileTarget);
     in-out property <string> custom-title;
@@ -213,6 +287,8 @@ export component GameDetails inherits Rectangle {
     in property <[Collection]> collections;
     in property <bool> editable;
     in-out property <string> note;
+    in property <bool> note-done;
+    in property <bool> note-present;
     callback edit(Edit, int, string);
     callback close;
     callback launch;
@@ -361,7 +437,24 @@ export component GameDetails inherits Rectangle {
                     }
                 }
                 if root.collections.length == 0 : Hint { text: "Создайте коллекцию, чтобы добавить в неё эту игру."; }
-                Text { text: "Моя заметка"; color: Theme.text; font-size: 16px; font-weight: 650; }
+                HorizontalLayout {
+                    height: 32px; spacing: 6px; cross-axis-alignment: center;
+                    NoteCheck {
+                        title: root.game.name; done: root.note-done;
+                        enabled: root.editable && root.note-present;
+                        toggle => { root.edit(Edit.toggle-note, root.game.app-id, ""); }
+                    }
+                    Text {
+                        text: root.note-done ? "Выполнено" : "Моя заметка";
+                        color: root.note-done ? Theme.muted : Theme.text;
+                        font-size: 16px; font-weight: 650; horizontal-stretch: 1;
+                    }
+                    DeleteNote {
+                        enabled: root.editable && root.note-present;
+                        game-id: root.game.app-id; title: root.game.name; note: root.note;
+                        remove => { root.edit(Edit.delete-note, root.game.app-id, ""); }
+                    }
+                }
                 TextEdit {
                     enabled: root.editable;
                     height: 88px;

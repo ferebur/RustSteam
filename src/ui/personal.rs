@@ -251,10 +251,11 @@ pub(super) fn wire(
             }
             return;
         }
-        app.set_launch_checks(15);
+        let ui = app.as_weak();
         super::dispatch(&app, move || {
             ruststeam::steam::launch::launch(id).map_err(|e| e.to_string())?;
-            Ok("Запрос на запуск передан в Steam.")
+            let _ = ui.upgrade_in_event_loop(|app| app.set_launch_checks(15));
+            Ok("Запрос на запуск передан Windows.")
         });
     });
 
@@ -298,6 +299,8 @@ pub(super) fn wire(
         }
         app.set_selected_game(entry(&catalog, game));
         show_design(&app, &catalog.profile, game.app_id);
+        app.set_note_done(catalog.profile.completed_notes.contains(&game.app_id));
+        app.set_note_present(catalog.profile.notes.contains_key(&game.app_id));
         app.set_note_text(
             catalog
                 .profile
@@ -418,6 +421,23 @@ pub(super) fn wire(
                 app.set_collection_name(Default::default());
                 app.set_scope(Scope::All);
             }
+            Edit::ToggleNote | Edit::DeleteNote => {
+                if !profile.notes.contains_key(&id) {
+                    return;
+                }
+                if action == Edit::ToggleNote {
+                    profile.toggle_note(id);
+                } else {
+                    profile.set_note(id, "");
+                }
+                if app.get_details_open() && app.get_selected_game().app_id as u32 == id {
+                    app.set_note_done(profile.completed_notes.contains(&id));
+                    app.set_note_present(profile.notes.contains_key(&id));
+                    if action == Edit::DeleteNote {
+                        app.set_note_text(Default::default());
+                    }
+                }
+            }
             Edit::Note => {
                 if profile
                     .notes
@@ -429,6 +449,8 @@ pub(super) fn wire(
                     return;
                 }
                 profile.set_note(id, value.as_str());
+                app.set_note_present(profile.notes.contains_key(&id));
+                app.set_note_done(profile.completed_notes.contains(&id));
             }
             Edit::ToggleBlock => profile.home.toggle(id as usize),
             Edit::ToggleStart => profile.home.open_on_start = !profile.home.open_on_start,
@@ -844,6 +866,7 @@ fn home_data(catalog: &Catalog) -> HomeData {
             app_id: game.app_id as i32,
             name: game.name.as_str().into(),
             text: text.into(),
+            done: profile.completed_notes.contains(&game.app_id),
         })
         .collect::<Vec<_>>();
     HomeData {

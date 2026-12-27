@@ -36,6 +36,11 @@ export component LibraryPage inherits Rectangle {
     private property <bool> narrow: root.width < 750px;
     private property <bool> couch: root.layout-mode == 3;
     private property <bool> grid: root.couch || root.layout-mode == 0;
+    // Fixed breathing room for the first row, so hover never clips its top.
+    private property <length> hover-top: root.grid && !Theme.reduced-motion
+        ? (root.couch ? 22px : 18px) : 0px;
+    private property <int> hover-row: -1;
+    private property <int> hover-id: 0;
     private property <[string]> sort-names: ["По названию", "По запуску", "По размеру", "По обновлению"];
     private property <bool> show-featured: !root.couch && root.show-hero && root.height >= 446px && root.query == "" && root.filter == Filter.all
         && root.feature-count > 0 && root.scope != Scope.hidden;
@@ -143,8 +148,10 @@ export component LibraryPage inherits Rectangle {
                 visible: root.games.length > 0;
                 for line in ceil(root.games.length / max(1, root.columns)) : Rectangle {
                     private property <length> cell-width: (self.width - (root.columns - 1) * Theme.gap) / root.columns;
-                    height: root.couch ? min(max(145px, body.height), self.cell-width * 0.467 + 74px + Theme.gap)
+                    private property <length> row-base: root.couch ? min(max(145px, body.height), self.cell-width * 0.467 + 74px + Theme.gap)
                         : root.grid ? self.cell-width * 0.467 + 62px + Theme.gap : (root.layout-mode == 1 ? 72px : 46px) + Theme.row-adjust;
+                    height: self.row-base + (line == 0 ? root.hover-top : 0px);
+                    z: root.hover-row == line ? 3 : 0;
                     if !root.grid : GameRow {
                         game: root.games[line];
                         highlighted: root.show-focus && root.game-index == line;
@@ -161,9 +168,20 @@ export component LibraryPage inherits Rectangle {
                         couch: root.couch;
                         editable: root.editable;
                         x: column * (parent.cell-width + Theme.gap);
-                        y: 0px;
+                        y: line == 0 ? root.hover-top : 0px;
                         width: parent.cell-width;
-                        height: parent.height - Theme.gap;
+                        height: parent.row-base - Theme.gap;
+                        left-edge: column == 0;
+                        right-edge: column == root.columns - 1;
+                        hover-changed(active) => {
+                            if active {
+                                root.hover-row = line;
+                                root.hover-id = self.game.app-id;
+                            } else if root.hover-id == self.game.app-id {
+                                root.hover-row = -1;
+                                root.hover-id = 0;
+                            }
+                        }
                         launch => { root.launch(self.game.app-id); }
                         favorite => { root.favorite(self.game.app-id); }
                         details => { root.details(self.game.app-id); }

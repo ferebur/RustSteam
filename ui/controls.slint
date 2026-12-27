@@ -1,4 +1,5 @@
 export global Theme {
+    in-out property <bool> reduced-motion;
     in-out property <int> accent-index;
     in-out property <int> palette-index;
     in-out property <int> font-index;
@@ -48,16 +49,16 @@ export component Action inherits Rectangle {
     height: 36px;
     preferred-width: root.square ? self.height : inner.preferred-width;
     horizontal-stretch: 0;
-    border-radius: 9px;
-    border-width: 1px;
-    border-color: keys.has-focus ? (root.green ? #c4fada : Theme.accent)
+    border-radius: 7px;
+    border-width: keys.has-focus ? 2px : 1px;
+    border-color: keys.has-focus ? (root.green || root.primary ? #101218 : Theme.accent)
         : root.tab || root.primary || root.green || root.glass ? transparent : Theme.line;
     background: root.green ? (touch.pressed ? #39b877 : touch.has-hover ? #81e7ac : #58d690)
         : root.primary ? (touch.pressed ? Theme.accent.darker(15%) : touch.has-hover ? Theme.accent.brighter(12%) : Theme.accent)
         : touch.pressed ? Theme.line : root.active ? Theme.accent.with-alpha(0.13)
         : root.glass ? (touch.has-hover ? #343440e0 : #0d101bb5)
         : touch.has-hover ? Theme.raised : root.tab ? transparent : Theme.panel;
-    animate background { duration: 100ms; }
+    animate background { duration: 100ms; enabled: !Theme.reduced-motion; }
     opacity: root.enabled ? 1 : 0.6;
     accessible-role: button;
     accessible-enabled: root.enabled;
@@ -147,9 +148,10 @@ export component NavItem inherits Rectangle {
     in property <int> count: -1;
     callback clicked;
     height: 40px;
-    border-radius: 9px;
-    property <color> ink: root.active ? Theme.accent : hit.has-hover ? Theme.text : Theme.muted;
-    background: root.active ? Theme.accent.with-alpha(0.12) : hit.has-hover ? Theme.raised : transparent;
+    border-radius: 6px;
+    property <color> ink: root.active || hit.has-hover ? Theme.text : Theme.muted;
+    background: root.active ? Theme.raised : hit.has-hover ? Theme.panel : transparent;
+    if root.active : Rectangle { x: 0px; width: 3px; height: 18px; border-radius: 1.5px; background: Theme.accent; }
     border-width: 1px;
     border-color: keys.has-focus ? Theme.accent : transparent;
     accessible-role: button;
@@ -160,7 +162,7 @@ export component NavItem inherits Rectangle {
         padding-right: 10px;
         spacing: 10px;
         cross-axis-alignment: center;
-        Image { width: 18px; height: 18px; source: root.icon; colorize: root.ink; }
+        Image { width: 18px; height: 18px; source: root.icon; colorize: root.active ? Theme.accent : root.ink; }
         Text {
             text: root.label;
             color: root.ink;

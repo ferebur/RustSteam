@@ -63,6 +63,176 @@ fn key(window: &MinimalSoftwareWindow, text: impl Into<slint::SharedString>) {
     platform::update_timers_and_animations();
 }
 
+fn hover_frame(window: &MinimalSoftwareWindow, x: f32, y: f32) -> SharedPixelBuffer<Rgb8Pixel> {
+    window.dispatch_event(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(x, y),
+    });
+    draw(window);
+    std::thread::sleep(Duration::from_millis(235));
+    draw(window)
+}
+
+fn pixel(frame: &SharedPixelBuffer<Rgb8Pixel>, x: usize, y: usize) -> [u8; 3] {
+    let offset = (y * frame.width() as usize + x) * 3;
+    frame.as_bytes()[offset..offset + 3].try_into().unwrap()
+}
+
+fn capture_hover(frame: &SharedPixelBuffer<Rgb8Pixel>, name: &str) {
+    if let Some(dir) = std::env::var_os("RUSTSTEAM_HOVER_PREVIEW_DIR") {
+        std::fs::create_dir_all(&dir).unwrap();
+        image::save_buffer(
+            PathBuf::from(dir).join(format!("{name}.png")),
+            frame.as_bytes(),
+            frame.width(),
+            frame.height(),
+            image::ColorType::Rgb8,
+        )
+        .unwrap();
+    }
+}
+
+// Slint installs one process-wide event-loop proxy. Exercise hover on the
+// same headless platform after the existing library regression scenario.
+fn card_hover_keeps_clicks_and_neighbours_stable(window: &MinimalSoftwareWindow) {
+    let app = AppWindow::new().unwrap();
+    let demos = (1..=24)
+        .map(|id| GameEntry {
+            name: match id {
+                1 => "ASTRONEER".into(),
+                2 => "Metro Redux".into(),
+                3 => "People Playground".into(),
+                _ => format!("Demo game {id:02}").into(),
+            },
+            app_id: id,
+            size_text: "15.2 GB".into(),
+            status: GameStatus::Installed,
+            initials: format!("{id:02}").into(),
+            streak: if id == 1 { 14 } else { 0 },
+            has_played: true,
+            last_played: "22 мин назад".into(),
+            ..Default::default()
+        })
+        .collect::<Vec<_>>();
+    app.set_game_entries(slint::ModelRc::new(slint::VecModel::from(demos.clone())));
+    app.set_featured_games(slint::ModelRc::new(slint::VecModel::from(vec![
+        demos[0].clone(),
+        demos[1].clone(),
+    ])));
+    app.set_editable(true);
+    app.set_settings_busy(false);
+    app.set_show_hero(true);
+    app.set_accent_index(2);
+    app.set_palette_index(1);
+    app.show().unwrap();
+    window.set_size(PhysicalSize::new(1220, 790));
+    window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+    let (details, selected) = channel();
+    app.on_details(move |id| details.send(id).unwrap());
+    let (favorites, starred) = channel();
+    let (played, launches) = channel();
+    app.on_game_clicked(move |id| played.send(id).unwrap());
+    app.on_edit(move |action, id, _| {
+        if action == Edit::Favorite {
+            favorites.send(id).unwrap();
+        }
+    });
+
+    {
+        let idle = hover_frame(window, 100., 50.);
+        let hovered = hover_frame(window, 580., 365.);
+        // Fixed inter-card gap at x=474. Enlarging the second card must
+        // cover this point, but cannot move the first card's artwork.
+        assert_ne!(
+            pixel(&idle, 474, 365),
+            pixel(&hovered, 474, 365),
+            "lift did not lift"
+        );
+        assert_eq!(
+            pixel(&idle, 350, 345),
+            pixel(&hovered, 350, 345),
+            "lift shifted a neighbour"
+        );
+        capture_hover(&hovered, "hover-lift");
+        click(window, 580., 365.);
+        assert_eq!(selected.try_recv().unwrap(), 2);
+        // A nested favorite control keeps the ancestor's hover active;
+        // clicking it must not also open the card underneath.
+        click(window, 690., 325.);
+        assert_eq!(starred.try_recv().unwrap(), 2);
+        assert!(selected.try_recv().is_err());
+        let nested = hover_frame(window, 690., 325.);
+        assert_ne!(
+            pixel(&idle, 474, 365),
+            pixel(&nested, 474, 365),
+            "nested action lost hover"
+        );
+        click(window, 688., 448.);
+        assert_eq!(launches.try_recv().unwrap(), 2);
+        assert!(selected.try_recv().is_err());
+        let left = hover_frame(window, 100., 50.);
+        assert_eq!(
+            pixel(&idle, 474, 365),
+            pixel(&left, 474, 365),
+            "lift did not settle"
+        );
+    }
+
+    app.set_reduced_motion(true);
+    let idle = hover_frame(window, 100., 50.);
+    let hovered = hover_frame(window, 580., 365.);
+    assert_eq!(
+        pixel(&idle, 474, 365),
+        pixel(&hovered, 474, 365),
+        "reduced motion must not enlarge cards"
+    );
+    capture_hover(&hovered, "reduced-motion");
+    app.set_reduced_motion(false);
+
+    // A child TouchArea must forward wheel input to ListView.
+    let before_scroll = hover_frame(window, 580., 365.);
+    window.dispatch_event(WindowEvent::PointerScrolled {
+        position: LogicalPosition::new(580., 365.),
+        delta_x: 0.,
+        delta_y: -420.,
+    });
+    std::thread::sleep(Duration::from_millis(350));
+    let after_scroll = draw(window);
+    let different = (330..442)
+        .any(|y| (260..440).any(|x| pixel(&before_scroll, x, y) != pixel(&after_scroll, x, y)));
+    assert!(
+        different,
+        "wheel input over a hovered card did not scroll the list"
+    );
+    capture_hover(&after_scroll, "scroll");
+    let _ = hover_frame(window, 100., 50.);
+    std::thread::sleep(Duration::from_millis(650));
+    draw(window);
+    let mut idle_redraws = 0;
+    let mut buffer = SharedPixelBuffer::<Rgb8Pixel>::new(1220, 790);
+    for _ in 0..5 {
+        std::thread::sleep(Duration::from_millis(30));
+        platform::update_timers_and_animations();
+        if window.draw_if_needed(|renderer| {
+            renderer.render(buffer.make_mut_slice(), 1220);
+        }) {
+            idle_redraws += 1;
+        }
+    }
+    assert!(
+        idle_redraws <= 1,
+        "unexpected idle redraws: {idle_redraws}/5"
+    );
+    println!("card-hover settled idle redraws: {idle_redraws}/5");
+
+    app.set_active_section(Section::Settings);
+    let setting = hover_frame(window, 100., 50.);
+    capture_hover(&setting, "settings-1220");
+    window.set_size(PhysicalSize::new(780, 540));
+    let setting_small = hover_frame(window, 100., 50.);
+    capture_hover(&setting_small, "settings-780");
+    app.hide().unwrap();
+}
+
 #[test]
 fn library_clicks_keyboard_and_saved_profile() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
@@ -185,6 +355,11 @@ fn library_clicks_keyboard_and_saved_profile() {
     for letter in "Сохранение № 2".chars() {
         key(&window, letter.to_string().as_str());
     }
+    assert_eq!(app.get_note_text(), "Сохранение № 2");
+    assert!(app.get_note_present());
+    capture(&window, "notes");
+    app.invoke_edit(Edit::ToggleNote, 1, "".into());
+    assert!(app.get_note_done());
     assert_eq!(app.get_note_text(), "Сохранение № 2");
     assert_eq!(app.get_favorites_count(), 1);
     key(&window, Key::Escape);
@@ -523,6 +698,8 @@ fn library_clicks_keyboard_and_saved_profile() {
         preview_local(&app, &shared, &window, &events, directory.into());
     }
     app.hide().unwrap();
+    drop(app);
+    card_hover_keeps_clicks_and_neighbours_stable(&window);
 }
 
 fn capture(window: &MinimalSoftwareWindow, name: &str) {
@@ -613,6 +790,9 @@ fn exercise_home(app: &AppWindow, window: &MinimalSoftwareWindow, shared: &Share
     assert_eq!(home.recent.row_count(), 3);
     assert_eq!(home.recent.row_data(0).unwrap().app_id, 3);
     assert_eq!(home.notes.row_data(0).unwrap().text, "Сохранение № 2");
+    assert!(home.notes.row_data(0).unwrap().done);
+    app.invoke_edit(Edit::ToggleNote, 1, "".into());
+    assert!(!app.get_home_data().notes.row_data(0).unwrap().done);
     assert!(home.downloads.contains("2.0 GB"));
     let render = |name: &str| {
         draw(window);
@@ -647,6 +827,10 @@ fn exercise_home(app: &AppWindow, window: &MinimalSoftwareWindow, shared: &Share
     click(window, 560., 568.);
     assert!(app.get_details_open());
     assert_eq!(app.get_selected_game().app_id, 1);
+    app.invoke_edit(Edit::DeleteNote, 1, "".into());
+    assert!(app.get_note_text().is_empty());
+    assert!(!app.get_note_present());
+    assert_eq!(app.get_home_data().notes.row_count(), 0);
     app.invoke_edit(Edit::Note, 1, "Продолжить игру".into());
     key(window, Key::Escape);
     assert_eq!(

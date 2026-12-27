@@ -11,6 +11,7 @@ use std::sync::{mpsc, Arc};
 use std::time::Duration;
 
 pub(super) fn wire(app: &AppWindow) {
+    visual_accessibility(app);
     let weak = app.as_weak();
     let mut modifiers = ModifiersState::empty();
     app.window().on_winit_window_event(move |_, event| {
@@ -19,6 +20,9 @@ pub(super) fn wire(app: &AppWindow) {
                 modifiers = ModifiersState::empty();
                 if let Some(app) = weak.upgrade() {
                     app.set_window_focused(*focused);
+                    if *focused {
+                        visual_accessibility(&app);
+                    }
                 }
             }
             WindowEvent::ModifiersChanged(state) => modifiers = state.state(),
@@ -91,6 +95,43 @@ pub(super) fn wire(app: &AppWindow) {
             }
         };
     });
+}
+
+/// Query the desktop preferences without changing them. Slint also honours
+/// reduced motion for animation timing; here we suppress the target geometry.
+fn visual_accessibility(app: &AppWindow) {
+    app.set_reduced_motion(reduced_motion());
+}
+
+#[cfg(windows)]
+fn reduced_motion() -> bool {
+    const SPI_GETCLIENTAREAANIMATION: u32 = 0x1042;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SystemParametersInfoW(
+            action: u32,
+            param: u32,
+            value: *mut core::ffi::c_void,
+            flags: u32,
+        ) -> i32;
+    }
+    let mut enabled = 0_i32;
+    // SAFETY: the read-only SPI query expects a writable Win32 BOOL (i32).
+    // The function does not retain the pointer.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            (&mut enabled as *mut i32).cast(),
+            0,
+        )
+    };
+    ok == 0 || enabled == 0
+}
+
+#[cfg(not(windows))]
+fn reduced_motion() -> bool {
+    false
 }
 
 fn palette_shortcut(modifiers: ModifiersState, key: PhysicalKey) -> bool {

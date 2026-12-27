@@ -235,66 +235,104 @@ export component GameCard inherits Rectangle {
     in property <GameEntry> game;
     in property <bool> highlighted;
     in property <bool> couch;
-    private property <length> footer: root.couch ? 74px : 62px;
     in property <bool> editable;
+    in property <bool> left-edge;
+    in property <bool> right-edge;
     callback launch;
     callback details;
     callback favorite;
     callback update;
-    border-radius: 12px;
-    clip: true;
-    background: hit.has-hover ? Theme.raised : Theme.panel;
-    animate background { duration: 100ms; }
+    callback hover-changed(bool);
+    private property <length> footer: root.couch ? 74px : 62px;
+
+    // Animate only a progress scalar, not the size of the list delegate.
+    // Software rendering does not implement Slint transforms; geometry
+    // gives every backend the same stable hit region and visual enlargement.
+    private property <bool> hover-outline: hit.has-hover;
+    private property <bool> moving: root.hover-outline && !Theme.reduced-motion;
+    private property <float> progress: root.moving ? 1 : 0;
+    animate progress { duration: 190ms; easing: ease-out; enabled: !Theme.reduced-motion; }
+    private property <bool> floating: root.progress > 0.001;
+    private property <float> scale-extra: 0.065;
+    private property <length> extra-width: root.left-edge && root.right-edge ? 0px : root.width * root.scale-extra * root.progress;
+    private property <length> extra-height: root.height * root.scale-extra * root.progress;
+    z: root.moving ? 3 : root.floating ? 1 : 0;
+    changed moving => { root.hover-changed(root.moving); }
+
     accessible-role: button;
     accessible-label: "Открыть карточку " + root.game.name;
     accessible-action-default => { root.details(); }
-    Cover { y: 0px; height: root.height - root.footer; game: root.game; }
-    if root.game.streak > 0 : StreakBadge { x: 8px; y: 10px; days: root.game.streak; }
+
+    // TouchArea is an ancestor, not a translated sibling. Its hover and
+    // pointer coordinates remain stable while descendants and buttons move.
     hit := TouchArea {
+        width: root.width;
+        height: root.height;
         mouse-cursor: pointer;
         Tooltip { text: @markdown("\{root.game.name}"); }
         clicked => { root.details(); }
-    }
-    Star {
-        enabled: root.editable;
-        x: parent.width - self.width - 8px;
-        y: 8px;
-        width: 30px; height: 30px;
-        favorite: root.game.favorite;
-        glass: true;
-        clicked => { root.favorite(); }
-    }
-    HorizontalLayout {
-        y: root.height - self.height;
-        height: root.footer;
-        padding-left: 12px;
-        padding-right: 10px;
-        spacing: 6px;
-        cross-axis-alignment: center;
-        VerticalLayout {
-            horizontal-stretch: 1;
-            alignment: center;
-            spacing: 3px;
-            Text { text: root.game.name; font-size: root.couch ? 21px : Theme.body-size; font-weight: 650; color: Theme.text; overflow: elide; }
-            if root.game.status == GameStatus.installed : Text { text: root.game.size-text; color: Theme.muted; font-size: root.couch ? 15px : 12px; }
-            if root.game.status != GameStatus.installed : StatusBadge {
-                status: root.game.status;
-                update-requested => { root.update(); }
+        visual := Rectangle {
+            x: root.left-edge ? 0px : root.right-edge ? -root.extra-width
+                : -root.extra-width / 2;
+            y: -root.extra-height / 2 - 5px * root.progress;
+            width: root.width + root.extra-width;
+            height: root.height + root.extra-height;
+            border-radius: 9px;
+            clip: true;
+            background: root.moving
+                ? Theme.raised : Theme.panel;
+            animate background { duration: 100ms; enabled: !Theme.reduced-motion; }
+            drop-shadow-color: root.floating ? #000000.with-alpha(root.progress * 0.28) : transparent;
+            drop-shadow-blur: root.floating ? 8px : 0px;
+            drop-shadow-offset-y: root.floating ? 5px : 0px;
+            Cover {
+                y: 0px;
+                height: visual.height - root.footer;
+                game: root.game;
+            }
+            if root.game.streak > 0 : StreakBadge { x: 8px; y: 10px; days: root.game.streak; }
+            Star {
+                enabled: root.editable;
+                x: parent.width - self.width - 8px;
+                y: 8px;
+                width: 30px; height: 30px;
+                favorite: root.game.favorite;
+                glass: true;
+                clicked => { root.favorite(); }
+            }
+            HorizontalLayout {
+                y: parent.height - self.height;
+                height: root.footer;
+                padding-left: 12px;
+                padding-right: 10px;
+                spacing: 6px;
+                cross-axis-alignment: center;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 3px;
+                    Text { text: root.game.name; font-size: root.couch ? 21px : Theme.body-size; font-weight: 650; color: Theme.text; overflow: elide; }
+                    if root.game.status == GameStatus.installed : Text { text: root.game.size-text; color: Theme.muted; font-size: root.couch ? 15px : 12px; }
+                    if root.game.status != GameStatus.installed : StatusBadge {
+                        status: root.game.status;
+                        update-requested => { root.update(); }
+                    }
+                }
+                Action {
+                    height: root.couch ? 44px : 32px; width: self.height; square: true;
+                    icon: @image-url("icons/play.svg");
+                    primary: hit.has-hover || self.hovered || root.highlighted;
+                    icon-color: self.primary ? #101218 : Theme.accent;
+                    description: "Играть в " + root.game.name;
+                    clicked => { root.launch(); }
+                }
+            }
+            if root.highlighted || root.hover-outline : Rectangle {
+                border-color: root.highlighted ? Theme.accent : #ffffff55;
+                border-width: root.highlighted ? (root.couch ? 4px : 2px) : 1.5px;
+                border-radius: visual.border-radius;
             }
         }
-        Action {
-            height: root.couch ? 44px : 32px; width: self.height; square: true;
-            icon: @image-url("icons/play.svg");
-            primary: hit.has-hover || self.hovered || root.highlighted;
-            icon-color: self.primary ? #101218 : Theme.accent;
-            description: "Играть в " + root.game.name;
-            clicked => { root.launch(); }
-        }
-    }
-    if root.highlighted : Rectangle {
-        border-color: Theme.accent;
-        border-width: root.couch ? 4px : 2px;
-        border-radius: root.border-radius;
     }
 }
 

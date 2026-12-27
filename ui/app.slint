@@ -170,6 +170,7 @@ export component AppWindow inherits Window {
     private property <bool> couch: root.layout-mode == 3;
     private property <bool> pad-session;
     private property <bool> navigating: root.couch || root.pad-session;
+    in-out property <bool> reduced-motion <=> Theme.reduced-motion;
     in property <bool> window-focused;
     in property <bool> steam-game-running;
     in-out property <int> launch-checks;
@@ -241,6 +242,8 @@ export component AppWindow inherits Window {
     in property <string> settings-hint;
     in-out property <bool> details-open;
     in-out property <string> note-text;
+    in property <bool> note-done;
+    in property <bool> note-present;
     in property <GameEntry> selected-game;
     in-out property <bool> collection-editor;
     in-out property <string> collection-error;
@@ -931,6 +934,8 @@ export component AppWindow inherits Window {
                 collections: root.collections;
                 editable: root.editable;
                 note <=> root.note-text;
+                note-done: root.note-done;
+                note-present: root.note-present;
                 custom-title <=> root.custom-title;
                 custom-cover <=> root.custom-cover;
                 custom-banner <=> root.custom-banner;
@@ -970,8 +975,8 @@ export component AppWindow inherits Window {
             }
         }
         if root.status-hint != "" : Rectangle {
-            width: min(500px, parent.width - 40px);
-            height: 48px;
+            width: min(530px, parent.width - 40px);
+            height: max(48px, notification.preferred-height + 20px);
             y: parent.height - self.height - 18px;
             background: Theme.raised;
             border-radius: 12px;
@@ -980,7 +985,7 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 padding-left: 14px; padding-right: 6px;
                 cross-axis-alignment: center;
-                Hint { horizontal-stretch: 1; text: root.status-hint; color: Theme.text; }
+                notification := Hint { horizontal-stretch: 1; text: root.status-hint; color: Theme.text; }
                 Action { square: true; tab: true; description: "Закрыть"; icon: @image-url("icons/close.svg"); clicked => { root.status-hint = ""; } }
             }
         }
@@ -1071,7 +1076,7 @@ export component AppWindow inherits Window {
                 command-input := TextInput {
                     accessible-label: "Поиск игр и разделов";
                     x: 20px; y: 0px; width: parent.width - 40px; height: 52px;
-                    color: Theme.text; single-line: true; vertical-alignment: center;
+                    color: Theme.text; vertical-alignment: center;
                     edited => { root.cursor = 0; root.commands = root.find-commands(self.text); }
                 }
                 if root.commands.length == 0 : Text {

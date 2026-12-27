@@ -233,6 +233,7 @@ pub struct Profile {
     pub hidden: BTreeSet<u32>,
     pub collections: BTreeMap<String, BTreeSet<u32>>,
     pub notes: BTreeMap<u32, String>,
+    pub completed_notes: BTreeSet<u32>,
     pub designs: BTreeMap<u32, Design>,
     pub local_games: BTreeMap<u32, LocalGame>,
     pub wallpaper: String,
@@ -255,6 +256,7 @@ impl Default for Profile {
             hidden: BTreeSet::new(),
             collections: BTreeMap::new(),
             notes: BTreeMap::new(),
+            completed_notes: BTreeSet::new(),
             designs: BTreeMap::new(),
             local_games: BTreeMap::new(),
             wallpaper: String::new(),
@@ -301,8 +303,16 @@ impl Profile {
     pub fn set_note(&mut self, id: u32, note: &str) {
         if note.trim().is_empty() {
             self.notes.remove(&id);
+            self.completed_notes.remove(&id);
         } else {
             self.notes.insert(id, note.to_owned());
+        }
+    }
+
+    /// Completion belongs to an existing note, never to a game by itself.
+    pub fn toggle_note(&mut self, id: u32) {
+        if self.notes.contains_key(&id) && !self.completed_notes.remove(&id) {
+            self.completed_notes.insert(id);
         }
     }
 
@@ -397,7 +407,12 @@ impl Profile {
             writeln!(out, "local\t{id}\t{}\t{}", game.last_played, game.path)?;
         }
         for (id, note) in &self.notes {
-            write!(out, "note\t{id}\t")?;
+            let kind = if self.completed_notes.contains(id) {
+                "note-done"
+            } else {
+                "note"
+            };
+            write!(out, "{kind}\t{id}\t")?;
             write_note(&mut out, note)?;
         }
         writeln!(out, "end")?;
@@ -494,9 +509,12 @@ impl Profile {
                         return Err(invalid());
                     }
                 }
-                "note" => {
+                "note" | "note-done" => {
                     let (id, text) = rest.split_once('\t').ok_or_else(invalid)?;
                     let id = id.parse().map_err(|_| invalid())?;
+                    if kind == "note-done" {
+                        profile.completed_notes.insert(id);
+                    }
                     if profile.notes.insert(id, unescape(text)?).is_some() {
                         return Err(invalid());
                     }
@@ -532,6 +550,10 @@ impl Profile {
             || self.favorites.contains(&0)
             || self.hidden.contains(&0)
             || self.notes.contains_key(&0)
+            || self
+                .completed_notes
+                .iter()
+                .any(|id| self.notes.get(id).is_none_or(|text| text.trim().is_empty()))
             || self
                 .home
                 .pinned
@@ -769,6 +791,31 @@ mod tests {
     }
 
     #[test]
+    fn note_completion_is_local_persistent_and_cleared_on_deletion() {
+        let dir = Fixture::new();
+        let path = dir.path();
+        let mut profile = Profile::default();
+        profile.set_note(1, "Первая\nстрока");
+        profile.set_note(2, "Keep");
+        profile.toggle_note(404);
+        profile.save(&path).unwrap();
+        let mut old = Profile::load(&path).unwrap();
+        assert!(old.completed_notes.is_empty());
+        old.toggle_note(1);
+        old.save(&path).unwrap();
+        let mut saved = Profile::load(&path).unwrap();
+        assert_eq!(saved.completed_notes, [1].into());
+        assert_eq!(saved.notes, profile.notes);
+        saved.toggle_note(1);
+        assert_eq!(saved, profile);
+        saved.toggle_note(1);
+        saved.set_note(1, "  \n ");
+        saved.set_note(1, "New");
+        assert!(saved.completed_notes.is_empty());
+        assert_eq!(saved.notes[&2], "Keep");
+    }
+
+    #[test]
     fn home_layout_roundtrips_and_removing_a_collection_clears_the_pin() {
         let fixture = Fixture::new();
         let path = fixture.path();
@@ -903,6 +950,8 @@ mod tests {
             valid.replace("end", "note\t2\t\\q\nend"),
             valid.replace("end", "collection\tТест\ncollection\tтест\nend"),
             valid.replace("end", "note\t2\tA\nnote\t2\tB\nend"),
+            valid.replace("end", "note\t2\tA\nnote-done\t2\tB\nend"),
+            valid.replace("end", "note-done\t2\t \nend"),
             valid.replace("end", ""),
         ] {
             fs::write(&path, &damaged).unwrap();
