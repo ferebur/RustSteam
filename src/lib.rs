@@ -7,6 +7,7 @@ pub mod home;
 pub mod local;
 pub mod log;
 pub mod profile;
+pub mod scan;
 pub mod search;
 pub mod settings;
 pub mod steam;

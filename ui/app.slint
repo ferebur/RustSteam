@@ -4,10 +4,10 @@ import { Cover, Art, GameEntry, GameStatus } from "games.slint";
 import { LibraryPage, Scope, Filter } from "library.slint";
 import { Appearance, Collection, CollectionDialog, GameDetails, Edit, FileTarget } from "personal.slint";
 export { FileTarget }
-import { StoragePage, StorageGroup, StorageItem } from "storage.slint";
+import { StoragePage, StorageGroup, StorageItem, FoundGame } from "storage.slint";
 import { HomePage, HomeBlock, HomeKind, HomeNote, HomeData } from "home.slint";
 
-export { Art, GameEntry, GameStatus, Scope, Filter, Collection, Edit, StorageGroup, StorageItem }
+export { Art, GameEntry, GameStatus, Scope, Filter, Collection, Edit, StorageGroup, StorageItem, FoundGame }
 export { HomeBlock, HomeKind, HomeNote, HomeData }
 export enum Destination { library, home, favorites, downloads, storage, hidden, chat, settings, collection-page, launch }
 export struct CommandRow { destination: Destination, title: string, app-id: int }
@@ -219,6 +219,18 @@ export component AppWindow inherits Window {
     in property <string> library-hint: "Проверяем библиотеки…";
     in property <[StorageGroup]> storage-groups;
     in property <string> storage-total;
+    in-out property <int> storage-index;
+    in property <[FoundGame]> found-games;
+    in property <string> scan-message;
+    in property <bool> loading-drives;
+    in property <bool> scanning;
+    in property <bool> stopping-scan;
+    in property <bool> adding-found;
+    callback load-drives();
+    callback start-scan();
+    callback dismiss-scan();
+    callback accept-found(int);
+    callback found-saved(int, string);
     in-out property <string> status-hint;
     in-out property <int> font-index <=> Theme.font-index;
     in-out property <int> background-index <=> Theme.background-index;
@@ -790,6 +802,16 @@ export component AppWindow inherits Window {
             if root.active-section == Section.storage : StoragePage {
                 groups: root.storage-groups;
                 total: root.storage-total;
+                choice <=> root.storage-index;
+                found: root.found-games;
+                message: root.scan-message;
+                pending: root.loading-drives;
+                scanning: root.scanning;
+                stopping: root.stopping-scan;
+                editable: root.editable && !root.adding-found;
+                start => { root.start-scan(); }
+                dismiss => { root.dismiss-scan(); }
+                accept-game(index) => { root.accept-found(index); }
                 details(id) => { root.details(id); }
             }
             if root.downloads : VerticalLayout {

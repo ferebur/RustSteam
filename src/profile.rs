@@ -404,7 +404,15 @@ impl Profile {
             writeln!(out, "design\t{id}\t{}", design.fields().join("\t"))?;
         }
         for (id, game) in &self.local_games {
-            writeln!(out, "local\t{id}\t{}\t{}", game.last_played, game.path)?;
+            if game.size_on_disk == 0 {
+                writeln!(out, "local\t{id}\t{}\t{}", game.last_played, game.path)?;
+            } else {
+                writeln!(
+                    out,
+                    "local-scan\t{id}\t{}\t{}\t{}",
+                    game.last_played, game.size_on_disk, game.path
+                )?;
+            }
         }
         for (id, note) in &self.notes {
             let kind = if self.completed_notes.contains(id) {
@@ -456,11 +464,18 @@ impl Profile {
         for line in lines {
             let (kind, rest) = line.split_once('\t').ok_or_else(invalid)?;
             match kind {
-                "local" => {
+                "local" | "local-scan" => {
                     let (id, data) = rest.split_once('\t').ok_or_else(invalid)?;
                     let (time, path) = data.split_once('\t').ok_or_else(invalid)?;
                     let id = id.parse().map_err(|_| invalid())?;
+                    let (size_on_disk, path) = if kind == "local-scan" {
+                        let (bytes, path) = path.split_once('\t').ok_or_else(invalid)?;
+                        (bytes.parse().map_err(|_| invalid())?, path)
+                    } else {
+                        (0, path)
+                    };
                     let game = LocalGame {
+                        size_on_disk,
                         path: path.to_owned(),
                         last_played: time.parse().map_err(|_| invalid())?,
                     };
@@ -695,6 +710,7 @@ mod tests {
         let game = LocalGame {
             path: fixture.0.join("Missing Game.exe").to_str().unwrap().into(),
             last_played: 1234,
+            size_on_disk: 0,
         };
         let id = p.add_local(game, &[]).unwrap();
         p.favorites.insert(id);
@@ -705,6 +721,22 @@ mod tests {
         let local = &loaded.local_games[&id];
         assert!(local.launch().is_err());
         assert_eq!(local.entry(id).last_played, Some(1234));
+        assert_eq!(p, loaded);
+    }
+
+    #[test]
+    fn a_scan_keeps_its_size_without_remeasuring_a_missing_installation() {
+        let fixture = Fixture::new();
+        let mut p = Profile::default();
+        let game = LocalGame {
+            path: r"D:\Игры\Путь.exe".into(),
+            last_played: 9,
+            size_on_disk: 9876543210,
+        };
+        let id = p.add_local(game, &[]).unwrap();
+        p.save(&fixture.path()).unwrap();
+        let loaded = Profile::load(&fixture.path()).unwrap();
+        assert_eq!(loaded.local_games[&id].entry(id).size_on_disk, 9876543210);
         assert_eq!(p, loaded);
     }
 

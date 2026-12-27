@@ -700,6 +700,165 @@ fn library_clicks_keyboard_and_saved_profile() {
     app.hide().unwrap();
     drop(app);
     card_hover_keeps_clicks_and_neighbours_stable(&window);
+    #[cfg(windows)]
+    storage_workflow(&window, &events);
+}
+
+#[cfg(windows)]
+fn storage_workflow(window: &MinimalSoftwareWindow, events: &Receiver<Event>) {
+    use ruststeam::scan::Drive;
+    use std::fs;
+    let folder = std::env::temp_dir().join(format!("ruststeam-ui-scan-{}", std::process::id()));
+    let root = folder.join("volume");
+    let profile = folder.join("profile.txt");
+    fs::create_dir_all(root.join("Games/Journey")).unwrap();
+    fs::write(root.join("Games/Journey/Journey.exe"), b"fixture").unwrap();
+    fs::write(root.join("Games/Journey/Journey.pck"), b"assets").unwrap();
+    let shared = SharedLibrary::default();
+    let app = AppWindow::new().unwrap();
+    let writer = personal::wire(&app, &shared, profile.clone()).unwrap();
+    app.on_game_clicked(|_| panic!("storage must never launch a game"));
+    app.set_editable(true);
+    app.set_settings_busy(false);
+    app.set_active_section(Section::Storage);
+    {
+        let mut data = lock_games(&shared);
+        data.editable = true;
+        data.profile_file = Some(profile.clone());
+        data.drives = vec![
+            Drive {
+                root: root.clone(),
+                local: true,
+            },
+            Drive {
+                root: folder.join("empty"),
+                local: true,
+            },
+            Drive {
+                root: folder.join("network"),
+                local: false,
+            },
+        ];
+        for (i, name) in ["Орбита", "Север", "Порт", "Большая долина", "Маяк"]
+            .iter()
+            .enumerate()
+        {
+            data.games.push(InstalledGame {
+                app_id: i as u32 + 1,
+                name: name.to_string(),
+                install_dir: name.to_string(),
+                size_on_disk: (5 - i as u64) * 1_073_741_824,
+                last_played: None,
+                library: root.join("Steam"),
+                bytes_to_download: 0,
+                state_flags: 4,
+                last_updated: 0,
+            });
+        }
+        storage::populate(&app, &data);
+    }
+    app.show().unwrap();
+    window.set_size(PhysicalSize::new(1220, 790));
+    window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+    let (details, received) = channel();
+    app.on_details(move |id| details.send(id).unwrap());
+    let base = hover_frame(window, 100., 50.);
+    capture_hover(&base, "storage");
+    assert!(!app.get_scanning());
+    assert_eq!(app.get_storage_groups().row_count(), 4);
+    let green = [0x61, 0xd6, 0xac];
+    let ys = (70..245)
+        .filter(|&y| pixel(&base, 315, y) == green && pixel(&base, 480, y) == green)
+        .collect::<Vec<_>>();
+    assert!(ys.len() >= 12, "missing first segment");
+    let y = ys[ys.len() / 2];
+    let hover = hover_frame(window, 315., y as f32);
+    assert_ne!(pixel(&base, 320, y - 9), pixel(&hover, 320, y - 9));
+    assert_eq!(pixel(&base, 700, y), pixel(&hover, 700, y));
+    let button = PointerEventButton::Left;
+    for x in [270., 1160.] {
+        let position = LogicalPosition::new(x, y as f32);
+        let before = hover_frame(window, x, y as f32);
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        draw(window);
+        std::thread::sleep(Duration::from_millis(390));
+        draw(window);
+        std::thread::sleep(Duration::from_millis(170));
+        let tip = draw(window);
+        capture_hover(
+            &tip,
+            if x < 500. {
+                "storage-left"
+            } else {
+                "storage-right"
+            },
+        );
+        let changed = (y + 24..y + 98)
+            .flat_map(|row| (240..1190).map(move |col| (row, col)))
+            .filter(|&(row, col)| pixel(&before, col, row) != pixel(&tip, col, row))
+            .count();
+        assert!(changed > 5000, "missing long-press preview: {changed}");
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        draw(window);
+        assert!(received.try_recv().is_err(), "a hold also opened details");
+        let after = hover_frame(window, x, y as f32);
+        assert_eq!(
+            pixel(&after, x as usize, y + 43),
+            pixel(&before, x as usize, y + 43)
+        );
+    }
+    click(window, 315., y as f32);
+    assert_eq!(received.try_recv().unwrap(), 1);
+    click(window, 1160., y as f32);
+    assert_eq!(received.try_recv().unwrap(), 5);
+    let wait = || {
+        while app.get_scanning() || app.get_adding_found() {
+            events.recv_timeout(Duration::from_secs(5)).unwrap()();
+        }
+    };
+    app.invoke_start_scan();
+    assert!(app.get_scanning());
+    app.invoke_dismiss_scan();
+    wait();
+    assert_eq!(app.get_found_games().row_count(), 0);
+    assert!(app.get_scan_message().contains("отменён"));
+    app.invoke_start_scan();
+    wait();
+    assert_eq!(app.get_found_games().row_count(), 1);
+    assert!(lock_games(&shared).profile.local_games.is_empty());
+    assert_eq!(app.get_found_games().row_data(0).unwrap().evidence, "Godot");
+    capture(window, "storage-review");
+    app.invoke_accept_found(-1);
+    assert!(!app.get_adding_found());
+    app.invoke_accept_found(0);
+    app.invoke_accept_found(0);
+    wait();
+    assert_eq!(
+        app.get_found_games().row_count(),
+        0,
+        "{}",
+        app.get_scan_message()
+    );
+    assert_eq!(lock_games(&shared).profile.local_games.len(), 1);
+    app.invoke_start_scan();
+    wait();
+    assert_eq!(app.get_found_games().row_count(), 0);
+    app.invoke_dismiss_scan();
+    app.set_storage_index(1);
+    storage::populate(&app, &lock_games(&shared));
+    assert_eq!(app.get_storage_index(), 1);
+    assert_eq!(storage::selected(&app).unwrap().items.row_count(), 0);
+    window.set_size(PhysicalSize::new(780, 360));
+    capture(window, "storage-small");
+    app.set_storage_index(2);
+    app.invoke_start_scan();
+    assert!(!app.get_scanning());
+    app.hide().unwrap();
+    writer.finish();
+    let saved = Profile::load(&profile).unwrap();
+    assert_eq!(saved.local_games.len(), 1);
+    assert_eq!(saved.local_games.values().next().unwrap().size_on_disk, 13);
+    fs::remove_dir_all(&folder).unwrap();
 }
 
 fn capture(window: &MinimalSoftwareWindow, name: &str) {
@@ -932,7 +1091,7 @@ fn preview_local(
             .unwrap()
             .as_secs();
         app.set_steam_root_text(path_text(catalog.root.as_deref()));
-        storage::populate(app, &catalog.games);
+        storage::populate(app, &catalog);
         personal::reset_art(app, &catalog);
     }
     app.set_status_hint(Default::default());

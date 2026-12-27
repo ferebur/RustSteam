@@ -14,6 +14,7 @@ use ruststeam::streaks::Streaks;
 #[derive(Default)]
 pub(super) struct Catalog {
     pub games: Vec<InstalledGame>,
+    pub drives: Vec<ruststeam::scan::Drive>,
     pub original_titles: BTreeMap<u32, String>,
     pub remaining: BTreeMap<u32, u64>,
     pub running: Option<u32>,
@@ -259,6 +260,7 @@ mod tests {
         let id = c
             .insert_local(ruststeam::local::LocalGame {
                 path: r"D:\Apps\Puzzle.exe".into(),
+                size_on_disk: 0,
                 last_played: 0,
             })
             .unwrap();
@@ -280,6 +282,7 @@ mod tests {
         let id = c
             .insert_local(ruststeam::local::LocalGame {
                 path: r"D:\Apps\Puzzle.exe".into(),
+                size_on_disk: 0,
                 last_played: 0,
             })
             .unwrap();

@@ -21,6 +21,7 @@ enum WriteRequest {
     Changed,
     Flush(&'static str),
     AddLocal(String),
+    AddFound(usize, ruststeam::scan::Candidate),
     LaunchLocal(u32),
     Check(AppearanceChange, Vec<(&'static str, String)>),
     Finish,
@@ -98,6 +99,27 @@ fn launch_local(
     Ok(())
 }
 
+fn import_found(
+    shared: &SharedLibrary,
+    game: ruststeam::scan::Candidate,
+) -> Result<(), &'static str> {
+    let path = game
+        .verified_path()
+        .map_err(|_| "Файл изменён или недоступен. Повторите поиск.")?;
+    let mut local = LocalGame::from_file(path)?;
+    local.size_on_disk = game.bytes;
+    let mut catalog = lock_games(shared);
+    if !catalog.editable {
+        return Err("Профиль доступен только для чтения.");
+    }
+    let id = catalog.insert_local(local)?;
+    if !game.title.is_empty() && catalog.game(id).is_some_and(|g| g.name != game.title) {
+        catalog.profile.designs.entry(id).or_default().title = game.title;
+        catalog.apply_titles();
+    }
+    Ok(())
+}
+
 pub(super) fn wire(
     app: &AppWindow,
     library: &SharedLibrary,
@@ -136,12 +158,22 @@ pub(super) fn wire(
                         let result = LocalGame::from_file(path)
                             .and_then(|game| lock_games(&source).insert_local(game));
                         dirty |= result.is_ok();
+                        let data = source.clone();
                         let _ = weak.upgrade_in_event_loop(move |app| match result {
                             Ok(id) => {
                                 app.set_library_hint(Default::default());
+                                super::storage::populate(&app, &lock_games(&data));
                                 app.invoke_show_added_game(id as i32);
                             }
                             Err(error) => app.set_status_hint(error.into()),
+                        });
+                        continue;
+                    }
+                    Some(WriteRequest::AddFound(index, game)) => {
+                        let result = import_found(&source, game);
+                        dirty |= result.is_ok();
+                        let _ = weak.upgrade_in_event_loop(move |app| {
+                            app.invoke_found_saved(index as i32, result.err().unwrap_or_default().into());
                         });
                         continue;
                     }
@@ -227,6 +259,11 @@ pub(super) fn wire(
         .map_err(|e| slint::PlatformError::Other(e.to_string()))?;
 
     let weak = app.as_weak();
+    let queue = send.clone();
+    super::scanning::wire(app, library, move |index, game| {
+        queue.send(WriteRequest::AddFound(index, game)).is_ok()
+    });
+
     let queue = send.clone();
     app.on_add_local(move |path| {
         let Some(app) = weak.upgrade() else { return };
@@ -572,7 +609,7 @@ fn show_appearance(app: &AppWindow, catalog: &mut Catalog, action: Edit) {
     match action {
         Edit::Design => {
             catalog.apply_titles();
-            super::storage::populate(app, &catalog.games);
+            super::storage::populate(app, catalog);
             show_design(app, &catalog.profile, app.get_selected_game().app_id as u32);
             render(app, catalog);
         }
@@ -728,7 +765,9 @@ fn entry(catalog: &Catalog, game: &InstalledGame) -> GameEntry {
         } else {
             super::GameStatus::Installed
         };
-        entry.size_text = "Вне Steam".into();
+        if local.size_on_disk == 0 {
+            entry.size_text = "Вне Steam".into();
+        }
     }
     entry.streak = catalog
         .streaks

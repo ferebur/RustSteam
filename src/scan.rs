@@ -188,16 +188,16 @@ fn likely_executable(stem: &str) -> bool {
             "webhelper",
             "benchmark",
             "anticheat",
-            "server",
             "redist",
             "installer",
             "_helper",
             "-helper",
             "editor",
-            "_be",
         ]
         .iter()
         .any(|word| stem.contains(word))
+        && !stem.ends_with("_be")
+        && (!stem.ends_with("server") || stem.ends_with("observer"))
         && !matches!(
             stem,
             "launcher"
@@ -306,10 +306,45 @@ pub fn scan_drive(
     cancelled: &AtomicBool,
     notify: impl FnMut(Progress),
 ) -> io::Result<Report> {
-    if !drives()?.iter().any(|d| d.local && d.root == root) {
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    if !root.is_absolute() || root.parent().is_some() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    scan_tree(root, known, cancelled, notify)
+    scan_local_folder(root, known, cancelled, notify)
+}
+
+/// A caller may limit the scan to an explicitly chosen subtree. Check every
+/// ancestor before descending, including when the selection is a test fixture.
+pub fn scan_local_folder(
+    folder: &Path,
+    known: &[PathBuf],
+    cancelled: &AtomicBool,
+    notify: impl FnMut(Progress),
+) -> io::Result<Report> {
+    let root = folder
+        .ancestors()
+        .last()
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    if !folder.is_absolute() || !drives()?.iter().any(|d| d.local && d.root == root) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut current = root.to_owned();
+    for component in folder
+        .strip_prefix(root)
+        .map_err(|_| io::ErrorKind::InvalidInput)?
+        .components()
+    {
+        if !matches!(component, std::path::Component::Normal(_)) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        current.push(component);
+        if redirected(&fs::symlink_metadata(&current)?) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+    }
+    scan_tree(folder, known, cancelled, notify)
 }
 
 fn scan_tree(
@@ -451,11 +486,15 @@ impl<F: FnMut(Progress)> Search<'_, F> {
                         .trim_end_matches("-Win32-Shipping")
                         .to_owned()
                 };
+                // Individually detected subgames have their own segments.
+                let own_bytes = self.report.games[before..]
+                    .iter()
+                    .fold(bytes, |sum, g| sum.saturating_sub(g.bytes));
                 self.report.games.push(Candidate {
                     title,
                     path,
                     evidence,
-                    bytes,
+                    bytes: own_bytes,
                     fingerprint,
                 });
             }
@@ -610,6 +649,26 @@ mod tests {
         );
         assert!(search.report.games.is_empty());
         assert_eq!(f.scan(&[]).games.len(), 2);
+    }
+
+    #[test]
+    fn nested_games_do_not_double_charge_disk_usage_or_suppress_observer() {
+        let f = Fixture::new("nested");
+        f.add(&[
+            "Box/Base.exe",
+            "Box/data.win",
+            "Box/Extra/Observer.exe",
+            "Box/Extra/Observer.pck",
+            "Box/Server/DedicatedServer.exe",
+            "Box/Server/DedicatedServer.pck",
+        ]);
+        let report = f.scan(&[]);
+        assert_eq!(report.games.len(), 2);
+        assert_eq!(report.games[1].title, "Observer");
+        assert_eq!(
+            report.games.iter().map(|g| g.bytes).sum::<u64>(),
+            6 * b"synthetic data only".len() as u64
+        );
     }
 
     #[test]

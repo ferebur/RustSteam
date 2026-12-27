@@ -14,6 +14,7 @@ mod dialog;
 #[cfg(test)]
 mod headless;
 mod personal;
+mod scanning;
 mod storage;
 
 use catalog::Catalog;
@@ -95,6 +96,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 return;
             };
             select_section(&app, section);
+            if section == Section::Storage {
+                app.invoke_load_drives();
+            }
             if app.get_settings_busy() {
                 return;
             }
@@ -154,6 +158,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         app.set_friends_open(true);
     }
     let result = app.run();
+    app.invoke_dismiss_scan();
     writer.finish();
     result
 }
@@ -163,6 +168,9 @@ type SharedLibrary = Arc<Mutex<Catalog>>;
 fn select_section(app: &AppWindow, section: Section) {
     if app.get_active_section() == section {
         return;
+    }
+    if app.get_active_section() == Section::Storage {
+        app.invoke_dismiss_scan();
     }
     if app.get_active_section() == Section::Home {
         app.set_editing_home(false);
@@ -647,8 +655,8 @@ fn refresh_library(
                     catalog.replace_scan(Vec::new());
                     catalog.now = personal::now();
                     catalog.remaining.clear();
+                    storage::populate(&app, &catalog);
                 }
-                storage::populate(&app, &[]);
                 app.invoke_rebuild();
                 app.set_steam_root_text("Не удалось определить каталог Steam.".into());
             }
@@ -681,7 +689,7 @@ fn refresh_library(
                         }
                         catalog.replace_scan(scan.games);
                         empty = catalog.games.is_empty();
-                        storage::populate(&app, &catalog.games);
+                        storage::populate(&app, &catalog);
                         catalog.remaining = scan.remaining;
                         if catalog.root != folders.steam_root || catalog.root.is_none() {
                             catalog.root = folders.steam_root;
