@@ -15,6 +15,7 @@
     <a href="docs/roadmap.md">Roadmap (Russian)</a> ·
     <a href="https://github.com/ferebur/RustSteam/issues">Report a bug</a>
   </p>
+  <p><strong>Lead developer:</strong> <a href="https://github.com/ferebur">Ferebur</a><br>AI-assisted development, testing, and documentation with OpenAI Codex and ChatGPT.</p>
 </div>
 
 RustSteam is a lightweight alternative client for managing your Steam library and launching games. It brings games installed on different drives together in one window. Find a game with just a few letters, leave a note about where you left off, or pin a collection to your home screen for the next co-op evening.

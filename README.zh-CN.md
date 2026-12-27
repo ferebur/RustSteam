@@ -15,6 +15,7 @@
     <a href="docs/roadmap.md">路线图（俄语）</a> ·
     <a href="https://github.com/ferebur/RustSteam/issues">报告问题</a>
   </p>
+  <p><strong>主要开发者：</strong><a href="https://github.com/ferebur">Ferebur</a><br>由 OpenAI Codex 和 ChatGPT 提供 AI 辅助开发、测试及文档编写。</p>
 </div>
 
 RustSteam 是一款轻量级替代客户端，用于管理 Steam 游戏库和启动游戏。它将不同磁盘上已安装的游戏集中在一个窗口中。只需输入几个字母即可找到游戏，记录上次玩到了哪里，或者将一个收藏合集固定到主页，为下一次联机游戏做好准备。
