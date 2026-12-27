@@ -126,6 +126,7 @@ component StreakBadge inherits Rectangle {
 }
 
 export component Spotlight inherits Rectangle {
+    in property <bool> compact;
     in property <GameEntry> game;
     in property <int> count;
     in property <int> index;
@@ -146,16 +147,17 @@ export component Spotlight inherits Rectangle {
     TouchArea { mouse-cursor: pointer; clicked => { root.details(); } }
     VerticalLayout {
         x: 0px;
-        width: parent.width * 0.79;
+        width: root.compact ? parent.width : parent.width * 0.79;
         padding-left: root.width < 720px ? 22px : 30px;
+        padding-right: root.compact ? self.padding-left : 0px;
         alignment: center;
-        spacing: root.height < 186px ? 7px : 11px;
+        spacing: root.compact ? 3px : root.height < 186px ? 7px : 11px;
         HorizontalLayout {
             alignment: start;
             spacing: 8px;
             cross-axis-alignment: center;
             if root.game.streak > 0 : StreakBadge { days: root.game.streak; expanded: true; }
-            if root.game.streak == 0 : Rectangle { width: 20px; height: 2px; background: Theme.accent; }
+            if !root.compact && root.game.streak == 0 : Rectangle { width: 20px; height: 2px; background: Theme.accent; }
             Text {
                 text: root.game.streak > 0 ? "СЕРИЯ" : root.game.has-played ? "НЕДАВНИЕ ЗАПУСКИ" : "БЫСТРЫЙ ЗАПУСК";
                 color: Theme.accent;
@@ -167,11 +169,15 @@ export component Spotlight inherits Rectangle {
         Text {
             text: root.game.name;
             color: Theme.text;
-            font-size: root.width < 760px || root.height < 190px ? 28px : 36px;
+            font-size: root.compact ? (root.game.streak > 0 ? 22px : root.width < 760px ? 24px : 26px)
+                : root.width < 760px || root.height < 190px ? 28px : 36px;
             font-weight: 750;
+            wrap: root.compact ? word-wrap : no-wrap;
+            max-lines: root.compact ? 2 : 0;
+            line-height-factor: root.compact ? 0.9 : 1;
             overflow: elide;
         }
-        if root.height >= 182px : HorizontalLayout {
+        if root.compact || root.height >= 182px : HorizontalLayout {
             alignment: start;
             spacing: 8px;
             cross-axis-alignment: center;
@@ -187,7 +193,7 @@ export component Spotlight inherits Rectangle {
         HorizontalLayout {
             alignment: start;
             spacing: 9px;
-            padding-top: 5px;
+            padding-top: root.compact ? 0px : 5px;
             cross-axis-alignment: center;
             Action {
                 height: 40px;

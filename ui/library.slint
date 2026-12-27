@@ -59,7 +59,8 @@ export component LibraryPage inherits Rectangle {
         width: root.width; height: root.height;
         spacing: Theme.gap + 1px;
         if root.show-featured : Spotlight {
-            height: min(250px, max(160px, root.height * 0.335));
+            height: min(150px, max(root.width < 680px ? 150px : 140px, root.height * 0.21));
+            compact: true;
             game: root.featured;
             count: root.feature-count;
             index: root.feature-index;

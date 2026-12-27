@@ -110,6 +110,35 @@ fn library_clicks_keyboard_and_saved_profile() {
     window.dispatch_event(WindowEvent::WindowActiveChanged(true));
     draw(&window);
     assert_eq!(app.get_featured_game().name, "Север");
+    capture(&window, "spotlight-library-1220");
+    window.set_size(PhysicalSize::new(780, 540));
+    draw(&window);
+    capture(&window, "spotlight-library-780");
+    click(&window, 734., 196.);
+    assert_eq!(app.get_featured_index(), 1);
+    click(&window, 698., 196.);
+    assert_eq!(app.get_featured_index(), 0);
+    window.set_size(PhysicalSize::new(1220, 790));
+    draw(&window);
+    // The compact library carousel keeps arrows, play and details at their
+    // reachable positions without triggering actions from the game grid.
+    let (played, launches) = channel();
+    app.on_game_clicked(move |id| played.send(id).unwrap());
+    click(&window, 1162., 193.);
+    assert_eq!(app.get_featured_index(), 1);
+    click(&window, 1126., 193.);
+    assert_eq!(app.get_featured_index(), 0);
+    click(&window, 324., 188.);
+    assert_eq!(launches.try_iter().collect::<Vec<_>>(), [3]);
+    click(&window, 470., 188.);
+    assert_eq!(app.get_selected_game().app_id, 3);
+    assert!(app.get_details_open());
+    key(&window, Key::Escape);
+    assert!(!app.get_details_open());
+    // Details selects the featured game; start the independent navigation
+    // scenario on the first grid entry again.
+    app.set_game_index(0);
+    draw(&window);
     exercise_navigation(&app, &window);
     // Switching away and back twice must still recheck a running game.
     let (checks, observed) = channel();
@@ -254,9 +283,9 @@ fn library_clicks_keyboard_and_saved_profile() {
     draw(&window);
     assert_eq!(app.get_featured_game().name, "Север");
     // Open sorting, select "last played", and verify order plus persistence.
-    click(&window, 992., 349.);
+    click(&window, 992., 261.);
     draw(&window);
-    click(&window, 993., 439.);
+    click(&window, 993., 351.);
     assert_eq!(app.get_sort_mode(), 1);
     assert_eq!(app.get_game_entries().row_data(0).unwrap().name, "Север");
     draw(&window);
