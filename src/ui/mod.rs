@@ -10,6 +10,7 @@
 mod catalog;
 mod controller;
 mod covers;
+mod dialog;
 #[cfg(test)]
 mod headless;
 mod personal;
@@ -19,11 +20,12 @@ use catalog::Catalog;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+#[cfg(test)]
 use ruststeam::profile::Profile;
 use ruststeam::settings::Settings;
 use ruststeam::steam::discovery::{discover_for_settings, games_library_root, DiscoveryError};
 use ruststeam::steam::downloads::{scan_download_queue, ActiveDownload, DownloadQueue};
-use ruststeam::steam::launch::{launch, open_downloads, open_game_details, CHAT_MODE};
+use ruststeam::steam::launch::{open_downloads, open_game_details, CHAT_MODE};
 use ruststeam::steam::manifest::{scan_library, InstalledGame};
 use ruststeam::steam::processes::running_app_id;
 use ruststeam::steam::status::{game_status, pending_updates, GameStatus as CoreGameStatus};
@@ -71,6 +73,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     let app = AppWindow::new()?;
     crate::chat::wire(&app);
     controller::wire(&app);
+    dialog::wire(&app);
 
     let settings = Arc::new(Mutex::new(Settings::default()));
     let all_games = SharedLibrary::default();
@@ -79,7 +82,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
         &all_games,
         settings_file_path().with_file_name("profile.txt"),
     )?;
-    covers::wire(&app)?;
+    covers::wire(&app, &all_games)?;
     wire_commands(&app, &all_games);
 
     // Re-selecting a tab also requests a fresh snapshot, without idle polling.
@@ -99,7 +102,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 Section::Home | Section::Library | Section::Storage if !app.get_library_busy() => {
                     refresh_library(&app_weak, &all_games, &settings, LibraryAction::Refresh);
                 }
-                Section::Downloads => refresh_downloads(&app, &settings),
+                Section::Downloads => refresh_downloads(&app, &settings, &all_games),
                 _ => {}
             }
         });
@@ -119,11 +122,12 @@ pub fn run() -> Result<(), slint::PlatformError> {
 
     // The downloads toolbar button rescans the active downloads.
     {
+        let all_games = Arc::clone(&all_games);
         let app_weak = app.as_weak();
         let settings = Arc::clone(&settings);
         app.on_downloads_refresh_requested(move || {
             if let Some(app) = app_weak.upgrade() {
-                refresh_downloads(&app, &settings);
+                refresh_downloads(&app, &settings, &all_games);
             }
         });
     }
@@ -253,13 +257,36 @@ fn wire_commands(app: &AppWindow, library: &SharedLibrary) {
         }
     });
     let weak = app.as_weak();
-    app.on_game_clicked(move |id| {
-        if let Some(app) = weak.upgrade() {
-            app.set_refresh_after_game(true);
-            dispatch(&app, move || {
-                launch(id as u32).map_err(|e| e.to_string())?;
-                Ok("Запрос на запуск передан в Steam.")
-            });
+    let shared = library.clone();
+    app.on_check_running(move || {
+        let Some(app) = weak.upgrade() else { return };
+        if app.get_checking_status() {
+            return;
+        }
+        app.set_checking_status(true);
+        let ui = app.as_weak();
+        let games = shared.clone();
+        let previous = lock_games(&games).running;
+        if let Err(err) = std::thread::Builder::new()
+            .name("game-status".into())
+            .spawn(move || {
+                let current = running_app_id();
+                let _ = ui.upgrade_in_event_loop(move |app| {
+                    app.set_checking_status(false);
+                    // A full scan updates last played, badges and streaks only on transitions.
+                    if current != previous
+                        && !app.get_library_busy()
+                        && !app.get_settings_busy()
+                        && lock_games(&games).running == previous
+                        && matches!(app.get_active_section(), Section::Library | Section::Home)
+                    {
+                        app.invoke_nav_clicked(app.get_active_section());
+                    }
+                });
+            })
+        {
+            app.set_checking_status(false);
+            app.set_status_hint(format!("Не удалось проверить статус игры: {err}").into());
         }
     });
     let weak = app.as_weak();
@@ -275,10 +302,20 @@ fn wire_commands(app: &AppWindow, library: &SharedLibrary) {
     let shared = library.clone();
     app.on_open_folder(move |id| {
         let Some(app) = weak.upgrade() else { return };
-        let Some(game) = lock_games(&shared).game(id as u32).cloned() else {
-            return;
+        let (game, local) = {
+            let catalog = lock_games(&shared);
+            let Some(game) = catalog.game(id as u32).cloned() else {
+                return;
+            };
+            (game, catalog.local(id as u32).is_some())
         };
         dispatch(&app, move || {
+            if local {
+                if !game.library.is_dir() {
+                    return Err("Папка игры недоступна.".into());
+                }
+                return open_directory(&game.library);
+            }
             let path =
                 installation_folder(&game).map_err(|_| "Папка игры недоступна.".to_string())?;
             open_directory(&path)
@@ -309,7 +346,7 @@ fn installation_folder(game: &InstalledGame) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
-fn dispatch(
+pub(crate) fn dispatch(
     app: &AppWindow,
     action: impl FnOnce() -> Result<&'static str, String> + Send + 'static,
 ) {
@@ -341,9 +378,10 @@ fn sync_settings(
     let mut next = lock_settings(&settings).clone();
     if let Err(err) = std::thread::Builder::new().spawn(move || {
         let file = settings_file_path();
+        let executable = change.is_none().then(std::env::current_exe);
         let profile = change
             .is_none()
-            .then(|| Profile::load(&file.with_file_name("profile.txt")));
+            .then(|| ruststeam::data::open_profile(&file.with_file_name("profile.txt")));
         let field = change.as_ref().map(|(field, ..)| *field);
         let result = match change {
             None => Settings::load(&file).map_err(|err| {
@@ -362,9 +400,20 @@ fn sync_settings(
         let _ = slint::invoke_from_event_loop(move || {
             let Some(app) = weak.upgrade() else { return };
             app.set_settings_busy(false);
+            if let Some(executable) = executable {
+                app.set_executable_location(match executable {
+                    Ok(path) => path_text(Some(&path)),
+                    Err(_) => "Путь к приложению недоступен".into(),
+                });
+            }
             if let Some(profile) = profile {
                 match profile {
-                    Ok(profile) => personal::initialize(&app, &mut lock_games(&all_games), profile),
+                    Ok((profile, path)) => {
+                        personal::show_location(&app, &path);
+                        let mut catalog = lock_games(&all_games);
+                        catalog.profile_file = Some(path);
+                        personal::initialize(&app, &mut catalog, profile)
+                    }
                     Err(err) => app.set_profile_error(
                         format!("Профиль не прочитан. Изменения отключены: {err}").into(),
                     ),
@@ -405,7 +454,7 @@ fn sync_settings(
                 );
             }
             if app.get_active_section() == Section::Downloads {
-                refresh_downloads(&app, &settings);
+                refresh_downloads(&app, &settings, &all_games);
             }
         });
     }) {
@@ -590,10 +639,13 @@ fn refresh_library(
                 });
             }
             if scanned.is_err() {
+                app.set_steam_game_running(false);
                 app.set_pending_updates(-1);
                 {
                     let mut catalog = lock_games(&all_games);
-                    catalog.games.clear();
+                    catalog.running = None;
+                    catalog.replace_scan(Vec::new());
+                    catalog.now = personal::now();
                     catalog.remaining.clear();
                 }
                 storage::populate(&app, &[]);
@@ -602,6 +654,14 @@ fn refresh_library(
             }
             match scanned {
                 Ok((folders, scan, running_app_id, now_unix, pending, streaks)) => {
+                    let running = scan
+                        .games
+                        .iter()
+                        .any(|game| Some(game.app_id) == running_app_id);
+                    app.set_steam_game_running(running);
+                    if running {
+                        app.set_launch_checks(0);
+                    }
                     app.set_pending_updates(i32::try_from(pending).unwrap_or(i32::MAX));
                     app.set_steam_root_text(path_text(folders.steam_root.as_deref()));
                     match folders.warning {
@@ -611,8 +671,7 @@ fn refresh_library(
                         Some(_) => app.set_steam_root_text("Список библиотек Steam недоступен. Поиск только в указанном каталоге игр.".into()),
                         None => {}
                     }
-                    storage::populate(&app, &scan.games);
-                    let empty = scan.games.is_empty();
+                    let empty;
                     {
                         let mut catalog = lock_games(&all_games);
                         catalog.running = running_app_id;
@@ -620,7 +679,9 @@ fn refresh_library(
                         if let Ok(active) = streaks {
                             catalog.streaks = active;
                         }
-                        catalog.games = scan.games;
+                        catalog.replace_scan(scan.games);
+                        empty = catalog.games.is_empty();
+                        storage::populate(&app, &catalog.games);
                         catalog.remaining = scan.remaining;
                         if catalog.root != folders.steam_root || catalog.root.is_none() {
                             catalog.root = folders.steam_root;
@@ -650,7 +711,8 @@ fn refresh_library(
 /// pushes the result into the UI model. The name and the progress come from
 /// the game's manifest, so the rows are correct even for games that are not
 /// installed yet.
-fn refresh_downloads(app: &AppWindow, settings: &SharedSettings) {
+fn refresh_downloads(app: &AppWindow, settings: &SharedSettings, all_games: &SharedLibrary) {
+    let all_games = Arc::clone(all_games);
     if app.get_downloads_busy() || app.get_settings_busy() {
         return;
     }
@@ -663,7 +725,26 @@ fn refresh_downloads(app: &AppWindow, settings: &SharedSettings) {
             .inspect_err(|err| {
                 ruststeam::log::log_error(&format!("Не удалось проверить загрузки: {err}"))
             })
-            .map(|folders| scan_download_queue(&folders.libraries, running_app_id()));
+            .map(|folders| {
+                let mut queue = scan_download_queue(&folders.libraries, running_app_id());
+                let catalog = lock_games(&all_games);
+                for (id, name) in queue
+                    .active
+                    .iter_mut()
+                    .map(|g| (g.app_id, &mut g.name))
+                    .chain(queue.waiting.iter_mut().map(|g| (g.app_id, &mut g.name)))
+                {
+                    if let Some(design) = catalog
+                        .profile
+                        .designs
+                        .get(&id)
+                        .filter(|d| !d.title.is_empty())
+                    {
+                        name.clone_from(&design.title);
+                    }
+                }
+                queue
+            });
         // Deliver the result to the UI thread. An error here means the
         // event loop is already gone, i.e. the app is shutting down.
         let _ = slint::invoke_from_event_loop(move || {
@@ -673,7 +754,7 @@ fn refresh_downloads(app: &AppWindow, settings: &SharedSettings) {
             app.set_downloads_busy(false);
             if *lock_settings(&settings) != snapshot {
                 if matches!(app.get_active_section(), Section::Downloads) {
-                    refresh_downloads(&app, &settings);
+                    refresh_downloads(&app, &settings, &all_games);
                 }
                 return;
             }

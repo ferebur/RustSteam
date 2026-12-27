@@ -14,16 +14,91 @@ use ruststeam::streaks::Streaks;
 #[derive(Default)]
 pub(super) struct Catalog {
     pub games: Vec<InstalledGame>,
+    pub original_titles: BTreeMap<u32, String>,
     pub remaining: BTreeMap<u32, u64>,
     pub running: Option<u32>,
+    pub local_running: BTreeSet<u32>,
     pub now: u64,
     pub streaks: Streaks,
     pub root: Option<PathBuf>,
     pub profile: Profile,
+    pub profile_file: Option<PathBuf>,
     pub editable: bool,
 }
 
 impl Catalog {
+    pub fn replace_scan(&mut self, games: Vec<InstalledGame>) {
+        self.games = games;
+        self.original_titles.clear();
+        let installed: BTreeSet<_> = if self.profile.local_games.is_empty() {
+            BTreeSet::new()
+        } else {
+            self.games.iter().map(|game| game.app_id).collect()
+        };
+        for (&id, local) in &self.profile.local_games {
+            // Never create two clickable rows with the same dispatch key.
+            if !installed.contains(&id) {
+                self.games.push(local.entry(id));
+            }
+        }
+        if !self.profile.designs.is_empty() || !self.profile.local_games.is_empty() {
+            self.apply_titles();
+        }
+    }
+
+    pub fn local(&self, id: u32) -> Option<&ruststeam::local::LocalGame> {
+        self.profile.local_games.get(&id).filter(|_| {
+            self.game(id)
+                .is_some_and(|game| game.install_dir.is_empty() && game.state_flags == 0)
+        })
+    }
+
+    pub fn insert_local(
+        &mut self,
+        local: ruststeam::local::LocalGame,
+    ) -> Result<u32, &'static str> {
+        let id = self.profile.add_local(local, &self.games)?;
+        self.games.push(self.profile.local_games[&id].entry(id));
+        self.apply_titles();
+        Ok(id)
+    }
+
+    pub fn mark_launched(&mut self, id: u32, time: u64) {
+        if let Some(local) = self.profile.local_games.get_mut(&id) {
+            local.last_played = time;
+            self.now = time;
+            if let Some(game) = self.games.iter_mut().find(|game| game.app_id == id) {
+                game.last_played = Some(time);
+            }
+            self.local_running.insert(id);
+        }
+    }
+
+    pub fn mark_local_finished(&mut self, id: u32, time: u64) {
+        self.local_running.remove(&id);
+        self.now = time;
+    }
+
+    pub fn apply_titles(&mut self) {
+        for game in &mut self.games {
+            if let Some(original) = self.original_titles.remove(&game.app_id) {
+                game.name = original;
+            }
+            if let Some(d) = self
+                .profile
+                .designs
+                .get(&game.app_id)
+                .filter(|d| !d.title.is_empty())
+            {
+                self.original_titles.insert(
+                    game.app_id,
+                    std::mem::replace(&mut game.name, d.title.clone()),
+                );
+            }
+        }
+        self.games.sort_by_cached_key(|g| g.name.to_lowercase());
+    }
+
     pub fn game(&self, id: u32) -> Option<&InstalledGame> {
         self.games.iter().find(|game| game.app_id == id)
     }
@@ -176,6 +251,52 @@ mod tests {
 
     fn ids(games: Vec<&InstalledGame>) -> Vec<u32> {
         games.iter().map(|g| g.app_id).collect()
+    }
+
+    #[test]
+    fn finishing_local_game_refreshes_relative_time_without_changing_launch_time() {
+        let mut c = catalog();
+        let id = c
+            .insert_local(ruststeam::local::LocalGame {
+                path: r"D:\Apps\Puzzle.exe".into(),
+                last_played: 0,
+            })
+            .unwrap();
+        c.mark_launched(id, 1000);
+        assert!(c.local_running.contains(&id));
+        c.mark_local_finished(id, 4600);
+        assert!(!c.local_running.contains(&id));
+        assert_eq!(c.local(id).unwrap().last_played, 1000);
+        assert_eq!(
+            last_played(c.game(id).unwrap().last_played, c.now),
+            "1 ч назад"
+        );
+    }
+
+    #[test]
+    fn local_game_survives_rescans_and_never_replaces_a_steam_target() {
+        let mut c = catalog();
+        let steam = c.games.clone();
+        let id = c
+            .insert_local(ruststeam::local::LocalGame {
+                path: r"D:\Apps\Puzzle.exe".into(),
+                last_played: 0,
+            })
+            .unwrap();
+        c.mark_launched(id, 1000);
+        c.replace_scan(steam);
+        assert_eq!(c.game(id).unwrap().last_played, Some(1000));
+        assert_eq!(c.local(id).unwrap().last_played, 1000);
+        assert_eq!(c.visible(Scope::All, "", Filter::Played, "puzzle").len(), 1);
+        let mut collision = c.games[0].clone();
+        collision.app_id = id;
+        collision.install_dir = "SteamGame".into();
+        collision.state_flags = 4;
+        c.replace_scan(vec![collision]);
+        assert_eq!(c.games.len(), 1);
+        assert!(c.local(id).is_none());
+        c.replace_scan(vec![]);
+        assert!(c.local(id).is_some());
     }
 
     #[test]

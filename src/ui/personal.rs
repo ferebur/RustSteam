@@ -1,12 +1,13 @@
-//! Profile edits and library navigation. The UI applies edits immediately,
-//! a single writer preserves their order and is drained when the window closes.
+//! Profile edits and library navigation. A single worker checks new images
+//! and flushes pending edits when the window closes.
 
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use ruststeam::home::Block;
-use ruststeam::profile::{Profile, Style, ThemePreset};
+use ruststeam::local::LocalGame;
+use ruststeam::profile::{AppearanceChange, Design, Profile, Style, ThemePreset};
 use ruststeam::steam::manifest::InstalledGame;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
@@ -18,6 +19,10 @@ use super::{
 
 enum WriteRequest {
     Changed,
+    Flush(&'static str),
+    AddLocal(String),
+    LaunchLocal(u32),
+    Check(AppearanceChange, Vec<(&'static str, String)>),
     Finish,
 }
 
@@ -35,44 +40,237 @@ impl Writer {
     }
 }
 
+pub(super) fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+// Record success before the writer can receive Finish. Only the wait thread
+// retains the child handle; closing RustSteam never stops the game.
+fn launch_local(
+    shared: &SharedLibrary,
+    ui: &slint::Weak<AppWindow>,
+    id: u32,
+) -> Result<(), String> {
+    let local = {
+        let catalog = lock_games(shared);
+        if catalog.local_running.contains(&id) {
+            return Err("Игра уже запущена.".into());
+        }
+        catalog
+            .local(id)
+            .cloned()
+            .ok_or("Игра больше недоступна.")?
+    };
+    let mut child = local
+        .launch()
+        .map_err(|err| format!("Не удалось запустить игру: {err}"))?;
+    lock_games(shared).mark_launched(id, now());
+    let ui_end = ui.clone();
+    let weak = std::sync::Arc::downgrade(shared);
+    let monitor = std::thread::Builder::new()
+        .name("game-exit".into())
+        .spawn(move || {
+            let result = child.wait();
+            if let Some(shared) = weak.upgrade() {
+                lock_games(&shared).mark_local_finished(id, now());
+                let _ = ui_end.upgrade_in_event_loop(move |app| {
+                    if let Err(error) = result {
+                        app.set_status_hint(
+                            format!("Не удалось проверить выход из игры: {error}").into(),
+                        );
+                    }
+                    app.invoke_rebuild();
+                });
+            }
+        });
+    if monitor.is_err() {
+        lock_games(shared).mark_local_finished(id, now());
+    }
+    let _ = ui.upgrade_in_event_loop(move |app| {
+        app.invoke_rebuild();
+        if monitor.is_err() {
+            app.set_status_hint("Игра запущена. Отслеживание выхода недоступно.".into());
+        }
+    });
+    Ok(())
+}
+
 pub(super) fn wire(
     app: &AppWindow,
     library: &SharedLibrary,
     path: std::path::PathBuf,
 ) -> Result<Writer, slint::PlatformError> {
-    wire_theme(app, library, path.with_file_name("theme.txt"));
+    wire_theme(app, library, path.clone());
     let (send, receive) = mpsc::channel::<WriteRequest>();
     let source = library.clone();
     let weak = app.as_weak();
     let thread = std::thread::Builder::new()
         .name("profile".into())
         .spawn(move || {
-            while let Ok(WriteRequest::Changed) = receive.recv() {
-                // Capture one snapshot per burst of edits. Closing the window
-                // flushes even the last keystroke without waiting for the delay.
-                let finishing = loop {
+            let mut dirty = false;
+            let mut failed = false;
+            loop {
+                let request = if dirty {
                     match receive.recv_timeout(Duration::from_millis(220)) {
-                        Ok(WriteRequest::Changed) => continue,
-                        Err(RecvTimeoutError::Timeout) => break false,
-                        _ => break true,
+                        Ok(request) => Some(request),
+                        Err(RecvTimeoutError::Timeout) => None,
+                        Err(RecvTimeoutError::Disconnected) => Some(WriteRequest::Finish),
                     }
+                } else {
+                    Some(receive.recv().unwrap_or(WriteRequest::Finish))
                 };
-                let profile = lock_games(&source).profile.clone();
-                let error = profile
-                    .save(&path)
+                let mut confirmation = None;
+                let finishing = match request {
+                    Some(WriteRequest::Flush(message)) => {
+                        confirmation = Some(message);
+                        false
+                    }
+                    Some(WriteRequest::Changed) => {
+                        dirty = true;
+                        continue;
+                    }
+                    Some(WriteRequest::AddLocal(path)) => {
+                        let result = LocalGame::from_file(path)
+                            .and_then(|game| lock_games(&source).insert_local(game));
+                        dirty |= result.is_ok();
+                        let _ = weak.upgrade_in_event_loop(move |app| match result {
+                            Ok(id) => {
+                                app.set_library_hint(Default::default());
+                                app.invoke_show_added_game(id as i32);
+                            }
+                            Err(error) => app.set_status_hint(error.into()),
+                        });
+                        continue;
+                    }
+                    Some(WriteRequest::LaunchLocal(id)) => {
+                        match launch_local(&source, &weak, id) {
+                            Ok(()) => dirty = true,
+                            Err(err) => {
+                                let _ = weak.upgrade_in_event_loop(move |app| app.set_status_hint(err.into()));
+                            }
+                        }
+                        continue;
+                    }
+                    Some(WriteRequest::Check(change, images)) => {
+                        let bad = images.iter().find(|(_, file)| !ruststeam::steam::artwork::valid_image(file))
+                            .map(|(label, _)| *label);
+                        let action = match change {
+                            AppearanceChange::Game(..) => Edit::Design,
+                            AppearanceChange::Brand { .. } => Edit::Brand,
+                            AppearanceChange::Wallpaper(_) => Edit::Wallpaper,
+                        };
+                        if bad.is_none() {
+                            // Commit before handling Finish, even on an immediate close.
+                            change.apply(&mut lock_games(&source).profile);
+                            dirty = true;
+                        }
+                        let shared = source.clone();
+                        let _ = weak.upgrade_in_event_loop(move |app| {
+                            app.set_art_busy(false);
+                            if let Some(label) = bad {
+                                app.set_status_hint(format!("{label} · нужен доступный локальный PNG или JPEG до 8 МиБ и 4096 px.").into());
+                            } else {
+                                show_appearance(&app, &mut lock_games(&shared), action);
+                            }
+                        });
+                        continue;
+                    }
+                    Some(WriteRequest::Finish) if !dirty && !failed => break,
+                    Some(WriteRequest::Finish) => true,
+                    None => false,
+                };
+                dirty = false;
+                let (profile, mut destination) = {
+                    let data = lock_games(&source);
+                    (data.profile.clone(), data.profile_file.clone().unwrap_or_else(|| path.clone()))
+                };
+                let before = destination.clone();
+                let alternative = if destination == path {
+                    ruststeam::data::profile_alternative(&path)
+                } else {
+                    None
+                };
+                let error = ruststeam::data::save_profile(&profile, &mut destination,
+                    alternative.as_deref())
                     .err()
                     .map(|err| format!("Не удалось сохранить профиль: {err}"))
                     .unwrap_or_default();
-                if !error.is_empty() {
+                failed = !error.is_empty();
+                if failed {
                     ruststeam::log::log_error(&error);
                 }
-                let _ = weak.upgrade_in_event_loop(move |app| app.set_profile_error(error.into()));
+                let moved = destination != before;
+                if moved {
+                    lock_games(&source).profile_file = Some(destination.clone());
+                }
+                let _ = weak.upgrade_in_event_loop(move |app| {
+                    if moved {
+                        show_location(&app, &destination);
+                        app.set_status_hint("Профиль сохранён в резервной папке. Путь указан в настройках.".into());
+                    } else if error.is_empty() {
+                        if let Some(message) = confirmation {
+                            app.set_status_hint(message.into());
+                        }
+                    } else if app.get_details_open() {
+                        app.set_status_hint(error.as_str().into());
+                    }
+                    app.set_profile_error(error.into())
+                });
                 if finishing {
                     break;
                 }
             }
         })
         .map_err(|e| slint::PlatformError::Other(e.to_string()))?;
+
+    let weak = app.as_weak();
+    let queue = send.clone();
+    app.on_add_local(move |path| {
+        let Some(app) = weak.upgrade() else { return };
+        if app.get_editable()
+            && queue
+                .send(WriteRequest::AddLocal(path.to_string()))
+                .is_err()
+        {
+            app.set_profile_error("Не удалось добавить игру.".into());
+        }
+    });
+
+    let queue = send.clone();
+    let weak = app.as_weak();
+    let shared = library.clone();
+    app.on_game_clicked(move |id| {
+        let Some(app) = weak.upgrade() else { return };
+        let id = id as u32;
+        if lock_games(&shared).local(id).is_some() {
+            if queue.send(WriteRequest::LaunchLocal(id)).is_err() {
+                app.set_status_hint("Не удалось передать запрос на запуск.".into());
+            }
+            return;
+        }
+        app.set_launch_checks(15);
+        super::dispatch(&app, move || {
+            ruststeam::steam::launch::launch(id).map_err(|e| e.to_string())?;
+            Ok("Запрос на запуск передан в Steam.")
+        });
+    });
+
+    let weak = app.as_weak();
+    let retry = send.clone();
+    app.on_retry_save(move || {
+        if let Some(app) = weak.upgrade() {
+            if app.get_editable()
+                && retry
+                    .send(WriteRequest::Flush("Профиль сохранён."))
+                    .is_err()
+            {
+                app.set_profile_error("Не удалось передать профиль на сохранение.".into());
+            }
+        }
+    });
 
     let weak = app.as_weak();
     let shared = library.clone();
@@ -99,6 +297,7 @@ pub(super) fn wire(
             }
         }
         app.set_selected_game(entry(&catalog, game));
+        show_design(&app, &catalog.profile, game.app_id);
         app.set_note_text(
             catalog
                 .profile
@@ -126,6 +325,53 @@ pub(super) fn wire(
         let old_art = catalog.profile.show_art;
         let profile = &mut catalog.profile;
         match action {
+            Edit::Design | Edit::Brand | Edit::Wallpaper => {
+                if app.get_art_busy() {
+                    return;
+                }
+                let change = match action {
+                    Edit::Design if id == app.get_selected_game().app_id as u32 => {
+                        AppearanceChange::Game(
+                            id,
+                            Design {
+                                title: app.get_custom_title().trim().to_owned(),
+                                cover: image_path(app.get_custom_cover()),
+                                banner: image_path(app.get_custom_banner()),
+                                avatar: image_path(app.get_custom_avatar()),
+                                logo: image_path(app.get_custom_logo()),
+                            },
+                        )
+                    }
+                    Edit::Brand => AppearanceChange::Brand {
+                        name: app.get_brand_draft().trim().to_owned(),
+                        icon: image_path(app.get_icon_draft()),
+                    },
+                    Edit::Wallpaper => AppearanceChange::Wallpaper(image_path(value)),
+                    _ => return,
+                };
+                match change.changed_images(profile) {
+                    Err(message) => app.set_status_hint(message.into()),
+                    Ok(images) if images.is_empty() => {
+                        change.apply(profile);
+                        show_appearance(&app, &mut catalog, action);
+                        if queue.send(WriteRequest::Changed).is_err() {
+                            app.set_profile_error(
+                                "Не удалось передать профиль на сохранение.".into(),
+                            );
+                        }
+                    }
+                    Ok(images) => {
+                        if queue.send(WriteRequest::Check(change, images)).is_ok() {
+                            app.set_art_busy(true);
+                        } else {
+                            app.set_profile_error(
+                                "Не удалось передать профиль на сохранение.".into(),
+                            );
+                        }
+                    }
+                }
+                return;
+            }
             Edit::Favorite => toggle(&mut profile.favorites, id),
             Edit::Hide => {
                 toggle(&mut profile.hidden, id);
@@ -213,6 +459,12 @@ pub(super) fn wire(
                 profile.show_art = app.get_show_art();
             }
             Edit::Reset => {
+                if app.get_art_busy() {
+                    return;
+                }
+                profile.wallpaper.clear();
+                profile.brand.clear();
+                profile.brand_icon.clear();
                 profile.style = Style::default();
                 profile.accent = 0;
                 profile.theme = 0;
@@ -223,10 +475,19 @@ pub(super) fn wire(
                 apply(&app, profile);
             }
         }
-        if queue.send(WriteRequest::Changed).is_err() {
+        // Membership changes are discrete. Persist them without waiting for a
+        // pause in typing, and acknowledge only a completed file replacement.
+        let request = match action {
+            Edit::Favorite => WriteRequest::Flush("Избранное сохранено на этом компьютере."),
+            Edit::Member | Edit::Create | Edit::CreatePinned | Edit::Delete => {
+                WriteRequest::Flush("Коллекции сохранены на этом компьютере.")
+            }
+            _ => WriteRequest::Changed,
+        };
+        if queue.send(request).is_err() {
             app.set_profile_error("Не удалось передать профиль на сохранение.".into());
         }
-        if old_art != profile.show_art {
+        if old_art != profile.show_art || action == Edit::Reset {
             reset_art(&app, &catalog);
         }
         if action != Edit::Note {
@@ -255,6 +516,59 @@ pub(super) fn wire(
     Ok(Writer { send, thread })
 }
 
+fn image_path(value: slint::SharedString) -> String {
+    value.trim().trim_matches('"').to_owned()
+}
+
+pub(super) fn show_location(app: &AppWindow, path: &std::path::Path) {
+    app.set_profile_location(path_text(Some(path)));
+    app.set_theme_location(path_text(Some(&path.with_file_name("theme.txt"))));
+}
+
+fn show_design(app: &AppWindow, profile: &Profile, id: u32) {
+    let design = profile.designs.get(&id).cloned().unwrap_or_default();
+    app.set_custom_title(design.title.into());
+    app.set_custom_cover(design.cover.into());
+    app.set_custom_banner(design.banner.into());
+    app.set_custom_logo(design.logo.into());
+    app.set_custom_avatar(design.avatar.into());
+}
+
+fn show_brand(app: &AppWindow, profile: &Profile) {
+    app.set_brand_name(profile.brand.as_str().into());
+    app.set_brand_icon(profile.brand_icon.as_str().into());
+    app.set_brand_draft(app.get_brand_name());
+    app.set_icon_draft(app.get_brand_icon());
+}
+
+fn show_wallpaper(app: &AppWindow, profile: &Profile) {
+    app.set_wallpaper_path(profile.wallpaper.as_str().into());
+    app.set_wallpaper_draft(app.get_wallpaper_path());
+}
+
+fn show_appearance(app: &AppWindow, catalog: &mut Catalog, action: Edit) {
+    match action {
+        Edit::Design => {
+            catalog.apply_titles();
+            super::storage::populate(app, &catalog.games);
+            show_design(app, &catalog.profile, app.get_selected_game().app_id as u32);
+            render(app, catalog);
+        }
+        Edit::Brand => show_brand(app, &catalog.profile),
+        Edit::Wallpaper => show_wallpaper(app, &catalog.profile),
+        _ => return,
+    }
+    reset_art(app, catalog);
+    app.set_status_hint(
+        if action == Edit::Design && !catalog.profile.show_art {
+            "Оформление применено. Показ обложек выключен в настройках."
+        } else {
+            "Оформление применено."
+        }
+        .into(),
+    );
+}
+
 pub(super) fn reset_art(app: &AppWindow, catalog: &Catalog) {
     app.global::<Art>()
         .invoke_reset(path_text(catalog.root.as_deref()), catalog.profile.show_art);
@@ -271,6 +585,9 @@ pub(super) fn initialize(app: &AppWindow, catalog: &mut Catalog, profile: Profil
         app.set_active_section(Section::Home);
     }
     catalog.profile = profile;
+    if !catalog.profile.wallpaper.is_empty() || !catalog.profile.brand_icon.is_empty() {
+        reset_art(app, catalog);
+    }
     catalog.editable = true;
     app.set_editable(true);
     if app.get_active_section() == Section::Home {
@@ -279,6 +596,8 @@ pub(super) fn initialize(app: &AppWindow, catalog: &mut Catalog, profile: Profil
 }
 
 pub(super) fn apply(app: &AppWindow, profile: &Profile) {
+    show_wallpaper(app, profile);
+    show_brand(app, profile);
     apply_theme(app, profile.preset());
     app.set_layout_mode(profile.layout.into());
     app.set_sort_mode(profile.sort.into());
@@ -298,26 +617,57 @@ fn apply_theme(app: &AppWindow, preset: ThemePreset) {
 fn wire_theme(app: &AppWindow, library: &SharedLibrary, path: std::path::PathBuf) {
     let weak = app.as_weak();
     let shared = library.clone();
-    app.on_transfer_theme(move |exporting| {
+    app.on_transfer_theme(move |exporting, selected| {
         let Some(app) = weak.upgrade() else { return };
         if !app.get_editable() || app.get_theme_busy() {
             return;
         }
-        let preset = lock_games(&shared).profile.preset();
-        let path = path.clone();
+        let (preset, active) = {
+            let data = lock_games(&shared);
+            (
+                data.profile.preset(),
+                data.profile_file.clone().unwrap_or_else(|| path.clone()),
+            )
+        };
+        let alternative = if exporting && active == path {
+            ruststeam::data::profile_alternative(&path)
+        } else {
+            None
+        };
+        let path = if exporting {
+            active.with_file_name("theme.txt")
+        } else {
+            if selected.is_empty() {
+                return;
+            }
+            std::path::PathBuf::from(selected.as_str())
+        };
         let weak = app.as_weak();
         app.set_theme_busy(true);
         app.set_theme_message("Работа с файлом…".into());
         let task = std::thread::Builder::new()
             .name("theme".into())
             .spawn(move || {
-                let result = if exporting {
-                    preset.export(&path).map(|()| None)
-                } else {
-                    ThemePreset::import(&path).map(Some)
+                let transfer = |file: &std::path::Path| {
+                    if exporting {
+                        preset.export(file).map(|()| None)
+                    } else {
+                        ThemePreset::import(file).map(Some)
+                    }
                 };
+                let mut file = path;
+                let mut result = transfer(&file);
+                if let (Some(alt), Err(e)) = (alternative, &result) {
+                    if e.kind() == std::io::ErrorKind::PermissionDenied {
+                        file = alt.join("theme.txt");
+                        result = transfer(&file);
+                    }
+                }
                 let _ = weak.upgrade_in_event_loop(move |app| {
                     app.set_theme_busy(false);
+                    if result.is_ok() {
+                        app.set_theme_location(path_text(Some(&file)));
+                    }
                     let message = match result {
                         Ok(Some(theme)) if app.get_editable() => {
                             apply_theme(&app, theme);
@@ -330,7 +680,7 @@ fn wire_theme(app: &AppWindow, library: &SharedLibrary, path: std::path::PathBuf
                             "Переименуйте существующий theme.txt перед экспортом."
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                            "Файл theme.txt не найден."
+                            "Выбранный файл темы не найден."
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
                             "Файл темы повреждён или версия не поддерживается."
@@ -349,6 +699,15 @@ fn wire_theme(app: &AppWindow, library: &SharedLibrary, path: std::path::PathBuf
 
 fn entry(catalog: &Catalog, game: &InstalledGame) -> GameEntry {
     let mut entry = to_game_entry(game, catalog.running, catalog.now);
+    if let Some(local) = catalog.local(game.app_id) {
+        entry.local_path = local.path.as_str().into();
+        entry.status = if catalog.local_running.contains(&game.app_id) {
+            super::GameStatus::Running
+        } else {
+            super::GameStatus::Installed
+        };
+        entry.size_text = "Вне Steam".into();
+    }
     entry.streak = catalog
         .streaks
         .get(&game.app_id)

@@ -3,6 +3,7 @@
 
 use super::{AppWindow, PadAction};
 use ruststeam::controller::{Action, Controller};
+use slint::winit_030::winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
 use slint::ComponentHandle;
 use std::cell::RefCell;
@@ -11,11 +12,31 @@ use std::time::Duration;
 
 pub(super) fn wire(app: &AppWindow) {
     let weak = app.as_weak();
+    let mut modifiers = ModifiersState::empty();
     app.window().on_winit_window_event(move |_, event| {
-        if let WindowEvent::Focused(focused) = event {
-            if let Some(app) = weak.upgrade() {
-                app.set_window_focused(*focused);
+        match event {
+            WindowEvent::Focused(focused) => {
+                modifiers = ModifiersState::empty();
+                if let Some(app) = weak.upgrade() {
+                    app.set_window_focused(*focused);
+                }
             }
+            WindowEvent::ModifiersChanged(state) => modifiers = state.state(),
+            // The physical shortcut survives layout changes and controls that
+            // consume the text event. Only handle the foreground window.
+            WindowEvent::KeyboardInput {
+                event,
+                is_synthetic: false,
+                ..
+            } if event.state.is_pressed() && palette_shortcut(modifiers, event.physical_key) => {
+                if let Some(app) = weak.upgrade() {
+                    if !event.repeat {
+                        app.invoke_toggle_palette();
+                    }
+                    return EventResult::PreventDefault;
+                }
+            }
+            _ => {}
         }
         EventResult::Propagate
     });
@@ -70,6 +91,25 @@ pub(super) fn wire(app: &AppWindow) {
             }
         };
     });
+}
+
+fn palette_shortcut(modifiers: ModifiersState, key: PhysicalKey) -> bool {
+    modifiers == ModifiersState::CONTROL && key == PhysicalKey::Code(KeyCode::KeyK)
+}
+
+#[test]
+fn command_shortcut_uses_the_physical_key_and_does_not_steal_altgr() {
+    let k = PhysicalKey::Code(KeyCode::KeyK);
+    assert!(palette_shortcut(ModifiersState::CONTROL, k));
+    assert!(!palette_shortcut(ModifiersState::empty(), k));
+    assert!(!palette_shortcut(
+        ModifiersState::CONTROL | ModifiersState::ALT,
+        k
+    ));
+    assert!(!palette_shortcut(
+        ModifiersState::CONTROL,
+        PhysicalKey::Code(KeyCode::KeyF)
+    ));
 }
 
 fn map_action(action: Action) -> PadAction {

@@ -69,12 +69,22 @@ fn library_clicks_keyboard_and_saved_profile() {
     let (sender, events) = channel();
     platform::set_platform(Box::new(TestPlatform(window.clone(), Proxy(sender)))).unwrap();
     let app = AppWindow::new().unwrap();
-    let profile = std::env::temp_dir().join(format!("ruststeam-ui-{}.txt", std::process::id()));
+    let folder = std::env::temp_dir().join(format!(
+        "ruststeam-ui-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let profile = folder.join("recovery/profile.txt");
+    std::fs::create_dir_all(profile.parent().unwrap()).unwrap();
     let shared = SharedLibrary::default();
-    let writer = personal::wire(&app, &shared, profile.clone()).unwrap();
-    covers::wire(&app).unwrap();
+    let writer = personal::wire(&app, &shared, folder.join("profile.txt")).unwrap();
+    covers::wire(&app, &shared).unwrap();
     {
         let mut catalog = lock_games(&shared);
+        catalog.profile_file = Some(profile.clone());
         catalog.editable = true;
         catalog.now = 700;
         for (i, name) in ["Alpha", "Beta", "Север"].iter().enumerate() {
@@ -101,6 +111,23 @@ fn library_clicks_keyboard_and_saved_profile() {
     draw(&window);
     assert_eq!(app.get_featured_game().name, "Север");
     exercise_navigation(&app, &window);
+    // Switching away and back twice must still recheck a running game.
+    let (checks, observed) = channel();
+    app.on_check_running(move || checks.send(()).unwrap());
+    app.set_steam_game_running(true);
+    for _ in 0..2 {
+        app.set_window_focused(false);
+        draw(&window);
+        app.set_window_focused(true);
+        draw(&window);
+    }
+    assert_eq!(observed.try_iter().count(), 2);
+    app.set_steam_game_running(false);
+    app.set_window_focused(false);
+    draw(&window);
+    app.set_window_focused(true);
+    draw(&window);
+    assert_eq!(observed.try_iter().count(), 0);
     // The dice opens one of the currently visible games, never launches it.
     app.on_game_clicked(|_| panic!("the dice must not launch a game"));
     click(&window, 1128., 40.);
@@ -120,8 +147,12 @@ fn library_clicks_keyboard_and_saved_profile() {
     assert!(app.get_details_open());
     assert_eq!(app.get_selected_game().name, "Alpha");
     draw(&window);
-    click(&window, 423., 307.);
-    click(&window, 417., 500.);
+    click(&window, 318., 328.);
+    while !app.get_status_hint().starts_with("Избранное сохранено") {
+        events.recv_timeout(Duration::from_secs(5)).unwrap()();
+    }
+    assert!(Profile::load(&profile).unwrap().favorites.contains(&1));
+    click(&window, 417., 535.);
     for letter in "Сохранение № 2".chars() {
         key(&window, letter.to_string().as_str());
     }
@@ -153,6 +184,10 @@ fn library_clicks_keyboard_and_saved_profile() {
         assert!(app.get_palette_open());
     };
     palette("л");
+    app.invoke_toggle_palette();
+    assert!(!app.get_palette_open());
+    app.invoke_toggle_palette();
+    assert!(app.get_palette_open());
     key(&window, "zzz");
     key(&window, Key::Return);
     assert!(app.get_palette_open());
@@ -235,6 +270,14 @@ fn library_clicks_keyboard_and_saved_profile() {
     assert_eq!(app.get_collection_name(), "Вечер");
     assert!(!app.get_collection_editor());
     app.invoke_edit(Edit::Member, 1, "Вечер".into());
+    while !Profile::load(&profile)
+        .unwrap()
+        .collections
+        .get("Вечер")
+        .is_some_and(|ids| ids.contains(&1))
+    {
+        events.recv_timeout(Duration::from_secs(5)).unwrap()();
+    }
     assert_eq!(app.get_game_entries().row_count(), 1);
     app.invoke_edit(Edit::Hide, 1, "".into());
     assert_eq!(app.get_game_entries().row_count(), 0);
@@ -249,7 +292,10 @@ fn library_clicks_keyboard_and_saved_profile() {
     click(&window, 975., 214.);
     click(&window, 1098., 264.);
     assert_eq!(app.get_accent_index(), 1);
-    click(&window, 1098., 312.);
+    click(&window, 1146., 312.);
+    key(&window, Key::DownArrow);
+    key(&window, Key::DownArrow);
+    key(&window, Key::Return);
     assert_eq!(app.get_font_index(), 2);
     app.set_background_index(2);
     app.set_density_index(1);
@@ -257,12 +303,155 @@ fn library_clicks_keyboard_and_saved_profile() {
     app.invoke_edit(Edit::Preferences, 0, "".into());
     draw(&window);
     assert_eq!(app.get_layout_mode(), 2);
+    app.invoke_transfer_theme(true, Default::default());
+    while app.get_theme_busy() {
+        events.recv_timeout(Duration::from_secs(5)).unwrap()();
+    }
+    let theme = profile.with_file_name("theme.txt");
+    assert!(theme.is_file(), "export must follow the active profile");
+    app.set_accent_index(3);
+    app.invoke_edit(Edit::Preferences, 0, "".into());
+    let other = folder.join("Другая тема.txt");
+    std::fs::rename(&theme, &other).unwrap();
+    dialog::selected(&app, FileTarget::Theme, 0, other.to_str().unwrap().into());
+    while app.get_theme_busy() {
+        events.recv_timeout(Duration::from_secs(5)).unwrap()();
+    }
+    assert_eq!(app.get_accent_index(), 1);
+    assert_eq!(app.get_theme_location(), other.to_str().unwrap());
+    std::fs::write(&other, "invalid").unwrap();
+    dialog::selected(&app, FileTarget::Theme, 0, other.to_str().unwrap().into());
+    while app.get_theme_busy() {
+        events.recv_timeout(Duration::from_secs(5)).unwrap()();
+    }
+    assert!(app.get_theme_message().contains("повреждён"));
+    assert_eq!(app.get_accent_index(), 1);
+    std::fs::remove_file(other).unwrap();
+    app.invoke_edit(Edit::Wallpaper, 0, "bad\tpath.png".into());
+    assert!(lock_games(&shared).profile.wallpaper.is_empty());
+    app.set_brand_draft("Моя библиотека".into());
+    app.set_icon_draft("x".repeat(4097).into());
+    app.invoke_edit(Edit::Brand, 0, "".into());
+    assert!(lock_games(&shared).profile.brand_icon.is_empty());
+    assert!(lock_games(&shared).profile.brand.is_empty());
+    let picture = concat!(env!("CARGO_MANIFEST_DIR"), "/ui/ruststeam-64.png");
+    let finish_images = || {
+        assert!(app.get_art_busy());
+        while app.get_art_busy() {
+            events.recv_timeout(Duration::from_secs(5)).unwrap()();
+        }
+    };
+    app.set_icon_draft(format!("\"{picture}\"").into());
+    app.invoke_edit(Edit::Brand, 0, "".into());
+    finish_images();
+    assert_eq!(app.get_brand_name(), "Моя библиотека");
+    assert_eq!(app.get_icon_draft(), picture);
+    app.invoke_edit(Edit::Wallpaper, 0, picture.into());
+    finish_images();
+    assert_eq!(app.get_wallpaper_path(), picture);
+    app.invoke_edit(Edit::Wallpaper, 0, "missing.png".into());
+    finish_images();
+    assert_eq!(app.get_wallpaper_path(), picture);
+    assert!(app.get_status_hint().contains("Фон клиента"));
+    // A selected path adds a shortcut. It must not trigger the launch action.
+    app.on_game_clicked(|_| panic!("adding a shortcut must not run it"));
+    let shortcut = folder.join("Локальная игра.exe");
+    std::fs::write(&shortcut, []).unwrap();
+    dialog::selected(
+        &app,
+        FileTarget::Executable,
+        0,
+        shortcut.to_str().unwrap().into(),
+    );
+    while !app.get_details_open() {
+        events.recv_timeout(Duration::from_secs(5)).unwrap()();
+    }
+    assert_eq!(app.get_active_section(), Section::Library);
+    assert_eq!(app.get_selected_game().name, "Локальная игра");
+    assert_eq!(
+        app.get_selected_game().local_path,
+        shortcut.to_str().unwrap()
+    );
+    assert!(!app.get_selected_game().has_played);
+    let local_id = app.get_selected_game().app_id;
+    assert!(local_id > 0);
+    app.invoke_edit(Edit::Favorite, local_id, "".into());
+    app.invoke_edit(Edit::Member, local_id, "Вечер".into());
+    key(&window, Key::Escape);
+    std::fs::remove_file(&shortcut).unwrap();
     app.set_active_section(Section::Library);
+    app.invoke_details(1);
+    app.set_custom_title("Личная игра".into());
+    app.invoke_edit(Edit::Design, 1, "".into());
+    assert_eq!(app.get_selected_game().name, "Личная игра");
+    assert_eq!(lock_games(&shared).game(1).unwrap().name, "Личная игра");
+    app.set_custom_title("".into());
+    app.invoke_edit(Edit::Design, 1, "".into());
+    assert_eq!(lock_games(&shared).game(1).unwrap().name, "Alpha");
+    draw(&window);
+    click(&window, 347., 110.);
+    draw(&window);
+    assert!(app.get_designing());
+    app.on_game_clicked(|_| panic!("Enter in the editor must not launch a game"));
+    app.set_custom_title("Личная игра".into());
+    dialog::selected(&app, FileTarget::Banner, 1, picture.into());
+    dialog::selected(&app, FileTarget::Cover, 1, picture.into());
+    dialog::selected(&app, FileTarget::Avatar, 1, picture.into());
+    dialog::selected(&app, FileTarget::Cover, 2, "wrong-game.png".into());
+    assert_eq!(app.get_custom_cover(), picture);
+    app.set_custom_logo("broken.png".into());
+    app.invoke_edit(Edit::Design, 1, "".into());
+    finish_images();
+    assert_eq!(app.get_selected_game().name, "Alpha");
+    assert!(!lock_games(&shared).profile.designs.contains_key(&1));
+    assert!(app.get_status_hint().contains("Логотип игры"));
+    app.set_custom_logo(picture.into());
+    click(&window, 500., 341.);
+    key(&window, Key::Return);
+    finish_images();
+    assert_eq!(app.get_selected_game().name, "Личная игра");
+    draw(&window);
+    let art = app.global::<Art>();
+    while art.invoke_cached(1).size().width == 0
+        || art.invoke_cached(-1).size().width == 0
+        || app.get_wallpaper_image().size().width == 0
+        || app.get_brand_image().size().width == 0
+    {
+        events
+            .recv_timeout(Duration::from_secs(5))
+            .expect("missing image in editor")();
+    }
+    app.set_status_hint(Default::default());
+    capture(&window, "custom-editor");
+    window.set_size(PhysicalSize::new(780, 360));
+    capture(&window, "custom-editor-small");
+    window.set_size(PhysicalSize::new(1220, 790));
+    key(&window, Key::Escape);
+    assert!(!app.get_details_open());
+    // No event loop turn between applying an image and closing the window.
+    let final_picture = folder.join("Фон 2.png");
+    std::fs::copy(picture, &final_picture).unwrap();
+    app.invoke_edit(Edit::Wallpaper, 0, final_picture.to_str().unwrap().into());
     writer.finish();
     let saved = Profile::load(&profile).unwrap();
-    std::fs::remove_file(profile).unwrap();
+    assert_eq!(saved.wallpaper, final_picture.to_str().unwrap());
+    assert_eq!(saved.brand_icon, picture);
+    assert_eq!(saved.brand, "Моя библиотека");
+    assert_eq!(
+        saved.designs[&1].fields(),
+        ["Личная игра", picture, picture, picture, picture]
+    );
+    std::fs::remove_file(&final_picture).unwrap();
+    std::fs::remove_file(&profile).unwrap();
+    std::fs::remove_dir(profile.parent().unwrap()).unwrap();
+    std::fs::remove_dir(folder).unwrap();
     assert_eq!(saved, lock_games(&shared).profile);
     assert_eq!(saved.notes[&1], "Сохранение № 2");
+    assert!(saved.favorites.contains(&1));
+    assert!(saved.collections["Вечер"].contains(&1));
+    assert!(saved.favorites.contains(&(local_id as u32)));
+    assert!(saved.collections["Вечер"].contains(&(local_id as u32)));
+    assert_eq!(saved.local_games[&(local_id as u32)].last_played, 0);
     assert_eq!(saved.accent, 1);
     assert_eq!(saved.style.font, 2);
     assert_eq!(saved.style.background, 2);
@@ -280,6 +469,8 @@ fn library_clicks_keyboard_and_saved_profile() {
     *lock_games(&shared) = Catalog::default();
     app.set_scope(Scope::All);
     personal::initialize(&app, &mut lock_games(&shared), saved);
+    assert_eq!(app.get_brand_name(), "Моя библиотека");
+    assert_eq!(app.get_wallpaper_draft(), final_picture.to_str().unwrap());
     assert_eq!(app.get_active_section(), Section::Home);
     let restored = app.get_home_data();
     assert_eq!(restored.visible.row_count(), 4);

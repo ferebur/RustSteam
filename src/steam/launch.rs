@@ -86,6 +86,11 @@ fn details_url(app_id: u32) -> Result<String, LaunchError> {
 
 pub const CHAT_URL: &str = "https://steamcommunity.com/chat/";
 
+#[cfg(windows)]
+pub fn open_chat_page() -> std::io::Result<()> {
+    open_url(CHAT_URL)
+}
+
 /// Start RustSteam with the Friends panel open.
 pub const CHAT_MODE: &str = "--friends";
 

@@ -5,6 +5,7 @@ export enum GameStatus { installed, updated, running, needs-update }
 export struct GameEntry {
     name: string,
     app-id: int,
+    local-path: string,
     size-text: string,
     status: GameStatus,
     initials: string,

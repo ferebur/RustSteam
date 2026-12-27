@@ -1,20 +1,29 @@
-import { ListView, LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
+import { ComboBox, ListView, LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
 import { Action, NavItem, Toggle, Hint, Theme } from "controls.slint";
 import { Cover, Star, StatusBadge, GameEntry, GameStatus } from "games.slint";
 
 export struct Collection { name: string, count: int, member: bool }
-export enum Edit { favorite, hide, member, create, delete, note, preferences, reset,
+export enum FileTarget { cover, avatar, banner, logo, brand, wallpaper, theme, executable }
+export enum Edit { favorite, hide, member, create, delete, note, preferences, reset, design, wallpaper, brand,
     toggle-block, block-up, block-down, pin-collection, create-pinned, toggle-start, reset-home }
 
 component StyleChoice inherits HorizontalLayout {
     in property <string> title;
+    in property <bool> info;
+    callback explain;
     in property <[string]> choices;
     in-out property <int> selected;
     callback edited;
     height: 36px;
     spacing: 8px;
     cross-axis-alignment: center;
-    Text { text: root.title; font-size: Theme.body-size; color: Theme.text; horizontal-stretch: 1; }
+    Text { text: root.title; font-size: Theme.body-size; color: Theme.text; }
+    if root.info : Action {
+        square: true; tab: true; width: 28px; height: 28px; icon: @image-url("icons/info.svg");
+        description: "Как плотность влияет на размер карточек и строк";
+        clicked => { root.explain(); }
+    }
+    Rectangle { horizontal-stretch: 1; }
     for name[i] in root.choices : Action {
         label: name;
         active: root.selected == i;
@@ -23,6 +32,7 @@ component StyleChoice inherits HorizontalLayout {
 }
 
 export component Appearance inherits Rectangle {
+    private property <bool> density-help;
     in-out property <bool> show-art;
     in-out property <bool> show-hero;
     in-out property <int> layout-mode;
@@ -30,6 +40,7 @@ export component Appearance inherits Rectangle {
     callback reset;
     in property <bool> available;
     in property <string> message;
+    in property <string> theme-location;
     callback transfer(bool);
     background: Theme.panel;
     border-radius: 14px;
@@ -39,7 +50,7 @@ export component Appearance inherits Rectangle {
         HorizontalLayout {
             cross-axis-alignment: center;
             Text { text: "Оформление"; color: Theme.text; font-size: 18px; font-weight: 650; horizontal-stretch: 1; }
-            Action { label: "Вернуть стандартное"; tab: true; icon: @image-url("icons/refresh.svg"); clicked => { root.reset(); } }
+            Action { label: "Вернуть стандартное"; enabled: root.available; tab: true; icon: @image-url("icons/refresh.svg"); clicked => { root.reset(); } }
         }
         HorizontalLayout {
             height: 36px;
@@ -90,7 +101,10 @@ export component Appearance inherits Rectangle {
             height: 36px;
             spacing: 8px;
             cross-axis-alignment: center;
-            Text { text: "Вид библиотеки"; font-size: Theme.body-size; color: Theme.text; horizontal-stretch: 1; }
+            Text {
+                text: root.width < 740px ? "Вид библиотеки\nпо умолчанию" : "Вид библиотеки по умолчанию";
+                font-size: Theme.body-size; color: Theme.text; horizontal-stretch: 1;
+            }
             Action {
                 icon: @image-url("icons/controller.svg");
                 label: root.width < 630px ? "" : "Диван";
@@ -105,11 +119,17 @@ export component Appearance inherits Rectangle {
                 clicked => { root.layout-mode = i; root.edited(); }
             }
         }
-        StyleChoice {
-            title: "Шрифт";
-            choices: ["Segoe UI", "Arial", "Verdana"];
-            selected <=> Theme.font-index;
-            edited => { root.edited(); }
+        HorizontalLayout {
+            height: 36px; cross-axis-alignment: center;
+            Text { text: "Шрифт"; font-size: Theme.body-size; color: Theme.text; horizontal-stretch: 1; }
+            ComboBox {
+                width: 218px; height: 36px;
+                accessible-label: "Выбрать шрифт";
+                enabled: root.available;
+                model: Theme.families;
+                current-index <=> Theme.font-index;
+                selected => { root.edited(); }
+            }
         }
         StyleChoice {
             title: "Фон";
@@ -125,9 +145,14 @@ export component Appearance inherits Rectangle {
         }
         StyleChoice {
             title: "Плотность игр";
+            info: true;
+            explain => { root.density-help = !root.density-help; }
             choices: ["Обычная", "Выше", "Ниже"];
             selected <=> Theme.density-index;
             edited => { root.edited(); }
+        }
+        if root.density-help : Hint {
+            text: "Выше — карточки в сетке меньше, строки списка ниже. На экране помещается больше игр. Ниже — карточки и строки крупнее.";
         }
         HorizontalLayout {
             spacing: 8px;
@@ -136,7 +161,7 @@ export component Appearance inherits Rectangle {
             Action { label: "Импорт"; enabled: root.available; clicked => { root.transfer(false); } }
             Action { label: "Экспорт"; enabled: root.available; clicked => { root.transfer(true); } }
         }
-        Hint { text: "%APPDATA%\\RustSteam\\theme.txt"; }
+        Hint { text: root.theme-location; wrap: char-wrap; }
         if root.message != "" : Hint { text: root.message; }
         Rectangle { height: 1px; background: Theme.line; }
         Toggle {
@@ -149,12 +174,40 @@ export component Appearance inherits Rectangle {
             checked: root.show-art;
             toggled => { root.show-art = !root.show-art; root.edited(); }
         }
-        Hint { text: "Ctrl+F — поиск     ·     F5 — обновить     ·     Esc — закрыть или очистить поиск"; }
+        Hint { text: "Ctrl+K — команды     ·     Ctrl+F — поиск     ·     F5 — обновить     ·     Esc — закрыть"; }
         Hint { text: "В поиске Enter открывает карточку. Ctrl+Enter запускает игру, если найдена ровно одна."; }
     }
 }
 
+component DesignField inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> example;
+    in-out property <string> value;
+    in property <bool> enabled: true;
+    callback apply;
+    in property <bool> image-file: true;
+    callback browse;
+    height: 36px; spacing: 8px; cross-axis-alignment: center;
+    Text { text: root.label; width: 104px; color: Theme.text; font-weight: 600; }
+    LineEdit { text <=> root.value; accessible-label: root.label; placeholder-text: root.example;
+        enabled: root.enabled; horizontal-stretch: 1; accepted => { root.apply(); } }
+    if root.image-file : Action {
+        label: "Обзор"; description: "Обзор · " + root.label;
+        icon: @image-url("icons/folder.svg"); enabled: root.enabled;
+        clicked => { root.browse(); }
+    }
+}
+
 export component GameDetails inherits Rectangle {
+    callback browse(FileTarget);
+    in-out property <string> custom-title;
+    in-out property <string> custom-cover;
+    in-out property <string> custom-banner;
+    in-out property <string> custom-avatar;
+    in-out property <string> custom-logo;
+    in-out property <bool> designing;
+    in property <bool> checking;
+    function apply-design() { root.edit(Edit.design, root.game.app-id, ""); }
     in property <GameEntry> game;
     in property <bool> gamepad;
     in property <[Collection]> collections;
@@ -179,6 +232,12 @@ export component GameDetails inherits Rectangle {
             Cover { game: root.game; large: true; }
             Rectangle { background: @linear-gradient(0deg, #090b13f5, #090b131a); }
             Action {
+                x: 12px; y: 12px; height: 32px; width: 164px; glass: true;
+                label: root.designing ? "К карточке" : "Оформление игры";
+                enabled: root.editable;
+                clicked => { root.designing = !root.designing; }
+            }
+            Action {
                 x: parent.width - self.width - 12px; y: 12px;
                 width: 32px; height: 32px; glass: true; square: true;
                 description: "Закрыть карточку";
@@ -186,16 +245,60 @@ export component GameDetails inherits Rectangle {
                 clicked => { root.close(); }
             }
             Text {
-                x: 22px; y: parent.height - self.height - 14px;
+                x: 22px; y: parent.height - self.height - (root.small ? 6px : 14px);
                 width: parent.width - 84px;
                 text: root.game.name;
                 color: Theme.text;
-                font-size: 26px;
+                font-size: root.small ? 20px : 26px;
                 font-weight: 700;
                 overflow: elide;
             }
         }
-        ScrollView {
+        if root.designing : ScrollView {
+            VerticalLayout {
+                width: parent.width - 8px; padding: 18px; spacing: 10px; alignment: start;
+                HorizontalLayout {
+                    height: 62px; spacing: 14px;
+                    Cover { game: root.game; width: 132px; border-radius: 8px; }
+                    VerticalLayout {
+                        alignment: center; spacing: 4px;
+                        Text { text: "Оформление игры"; color: Theme.text; font-size: 18px; font-weight: 700; }
+                        Hint { text: "PNG или JPEG до 8 МиБ. Файлы остаются на своих местах. Пустое поле вернёт исходный вид."; }
+                    }
+                }
+                DesignField { label: "Название"; value <=> root.custom-title; example: "Исходное название"; image-file: false;
+                    enabled: !root.checking; apply => { root.apply-design(); } }
+                DesignField { label: "Обложка"; value <=> root.custom-cover; example: "Изображение для сетки и списка";
+                    browse => { root.browse(FileTarget.cover); }
+                    enabled: !root.checking; apply => { root.apply-design(); } }
+                DesignField { label: "Аватар"; value <=> root.custom-avatar; example: "Значок в нижнем углу обложки";
+                    browse => { root.browse(FileTarget.avatar); }
+                    enabled: !root.checking; apply => { root.apply-design(); } }
+                DesignField { label: "Фон игры"; value <=> root.custom-banner; example: "Широкий баннер карточки и недавних игр";
+                    browse => { root.browse(FileTarget.banner); }
+                    enabled: !root.checking; apply => { root.apply-design(); } }
+                DesignField { label: "Логотип"; value <=> root.custom-logo; example: "Поверх фона, лучше PNG с прозрачностью";
+                    browse => { root.browse(FileTarget.logo); }
+                    enabled: !root.checking; apply => { root.apply-design(); } }
+            }
+        }
+        if root.designing : Rectangle {
+            height: 66px; background: Theme.sidebar;
+            Rectangle { y: 0px; height: 1px; background: Theme.line; }
+            HorizontalLayout {
+                padding-left: 18px; padding-right: 18px;
+                spacing: 12px; cross-axis-alignment: center;
+                Action { label: "Сбросить поля"; enabled: !root.checking; clicked => {
+                    root.custom-title = ""; root.custom-cover = ""; root.custom-avatar = "";
+                    root.custom-banner = ""; root.custom-logo = "";
+                } }
+                Rectangle { horizontal-stretch: 1; }
+                Hint { text: "Только в RustSteam"; }
+                Action { label: root.checking ? "Проверка…" : "Применить"; primary: true; enabled: !root.checking;
+                    width: 136px; height: 40px; clicked => { root.apply-design(); } }
+            }
+        }
+        if !root.designing : ScrollView {
             VerticalLayout {
                 width: parent.width - 8px;
                 padding: 20px;
@@ -204,9 +307,15 @@ export component GameDetails inherits Rectangle {
                 HorizontalLayout {
                     spacing: 10px;
                     cross-axis-alignment: center;
+                    Action {
+                        label: root.gamepad ? "Играть · A" : "Играть";
+                        width: 162px; height: 48px; label-size: 16px;
+                        primary: true; icon: @image-url("icons/play.svg"); clicked => { root.launch(); }
+                    }
                     StatusBadge { status: root.game.status; update-requested => { root.steam(); } }
                     Text {
-                        text: root.game.size-text + "    ·    " + root.game.last-played + "    ·    ID " + root.game.app-id;
+                        text: root.game.size-text + "    ·    " + root.game.last-played
+                            + (root.game.local-path == "" ? "    ·    ID " + root.game.app-id : "");
                         color: Theme.muted;
                         font-size: 13px;
                         horizontal-stretch: 1;
@@ -217,9 +326,8 @@ export component GameDetails inherits Rectangle {
                     height: 36px;
                     spacing: 8px;
                     alignment: start;
-                    Action { label: root.gamepad ? "Играть · A" : "Играть"; primary: true; icon: @image-url("icons/play.svg"); clicked => { root.launch(); } }
                     Star { width: 36px; enabled: root.editable; favorite: root.game.favorite; clicked => { root.edit(Edit.favorite, root.game.app-id, ""); } }
-                    Action { label: "В Steam"; icon: @image-url("icons/external.svg"); clicked => { root.steam(); } }
+                    if root.game.local-path == "" : Action { label: "В Steam"; icon: @image-url("icons/external.svg"); clicked => { root.steam(); } }
                     Action { label: "Папка"; icon: @image-url("icons/folder.svg"); clicked => { root.folder(); } }
                     Action {
                         enabled: root.editable;
@@ -228,6 +336,7 @@ export component GameDetails inherits Rectangle {
                         clicked => { root.edit(Edit.hide, root.game.app-id, ""); root.close(); }
                     }
                 }
+                if root.game.local-path != "" : Hint { text: root.game.local-path; wrap: char-wrap; }
                 Rectangle { height: 1px; background: Theme.line; }
                 HorizontalLayout {
                     height: 32px;

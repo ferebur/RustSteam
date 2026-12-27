@@ -67,7 +67,11 @@ struct Request {
     generation: i32,
 }
 
-pub(super) fn wire(app: &AppWindow) -> Result<(), slint::PlatformError> {
+pub(super) fn wire(
+    app: &AppWindow,
+    library: &super::SharedLibrary,
+) -> Result<(), slint::PlatformError> {
+    let library = library.clone();
     let (send, receive) = mpsc::channel::<Request>();
     let weak = app.as_weak();
     std::thread::Builder::new()
@@ -81,24 +85,67 @@ pub(super) fn wire(app: &AppWindow) -> Result<(), slint::PlatformError> {
                     Kind::Header
                 };
                 let id = request.key.unsigned_abs();
-                let pixels = custom(&folder, id, kind)
-                    .or_else(|| {
-                        if request.root.as_os_str().is_empty() {
-                            return None;
-                        }
-                        load(&request.root, id, kind)
-                            .filter(|p| kind != Kind::Hero || has_detail(p))
-                    })
-                    .map(|p| {
-                        SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
-                            p.as_raw(),
-                            p.width(),
-                            p.height(),
+                let mut icon = None;
+                let (pixels, invalid) = if id == 0 {
+                    let (path, icon_path) = {
+                        let data = super::lock_games(&library);
+                        (
+                            data.profile.wallpaper.clone(),
+                            data.profile.brand_icon.clone(),
+                        )
+                    };
+                    icon = ruststeam::steam::artwork::brand_icon(&icon_path).map(|img| {
+                        SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                            img.as_raw(),
+                            img.width(),
+                            img.height(),
                         )
                     });
+                    let img = ruststeam::steam::artwork::wallpaper(&path);
+                    let bad = (!path.is_empty() && img.is_none())
+                        || (!icon_path.is_empty() && icon.is_none());
+                    (img, bad)
+                } else {
+                    let design = super::lock_games(&library)
+                        .profile
+                        .designs
+                        .get(&id)
+                        .cloned()
+                        .unwrap_or_default();
+                    ruststeam::steam::artwork::decorate(&design, kind, || {
+                        custom(&folder, id, kind).or_else(|| {
+                            if request.root.as_os_str().is_empty() {
+                                return None;
+                            }
+                            load(&request.root, id, kind)
+                                .filter(|p| kind != Kind::Hero || has_detail(p))
+                        })
+                    })
+                };
+                let pixels = pixels.map(|p| {
+                    SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
+                        p.as_raw(),
+                        p.width(),
+                        p.height(),
+                    )
+                });
                 if weak
                     .upgrade_in_event_loop(move |app| {
+                        if app.global::<Art>().get_generation() != request.generation {
+                            return;
+                        }
+                        if invalid {
+                            app.set_status_hint(
+                                "Проверьте путь к изображению • JPG или PNG до 8 МиБ, до 4096 px."
+                                    .into(),
+                            );
+                        }
                         let image = pixels.map(Image::from_rgb8).unwrap_or_default();
+                        if request.key == 0 {
+                            app.set_brand_image(icon.map(Image::from_rgba8).unwrap_or_default());
+                            app.set_wallpaper_image(image);
+                            return;
+                        }
                         app.global::<Art>()
                             .invoke_received(request.key, request.generation, image);
                     })
@@ -113,6 +160,7 @@ pub(super) fn wire(app: &AppWindow) -> Result<(), slint::PlatformError> {
     let art = app.global::<Art>();
     let cache = Rc::new(RefCell::new(Cache::default()));
     let state = cache.clone();
+    let wallpaper = send.clone();
     let weak = app.as_weak();
     art.on_reset(move |folder, enabled| {
         let Some(app) = weak.upgrade() else { return };
@@ -124,6 +172,19 @@ pub(super) fn wire(app: &AppWindow) -> Result<(), slint::PlatformError> {
             ..Default::default()
         };
         art.set_generation(generation);
+        if app.get_wallpaper_path().is_empty() && app.get_brand_icon().is_empty() {
+            app.set_brand_image(Image::default());
+            app.set_wallpaper_image(Image::default());
+        } else if wallpaper
+            .send(Request {
+                root: PathBuf::new(),
+                key: 0,
+                generation,
+            })
+            .is_err()
+        {
+            app.set_status_hint("Не удалось загрузить фон.".into());
+        }
     });
 
     let state = cache.clone();

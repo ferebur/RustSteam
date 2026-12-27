@@ -3,6 +3,7 @@
 //! A damaged or newer file must not be replaced with an empty profile.
 
 use crate::home::HomeLayout;
+use crate::local::LocalGame;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
@@ -24,9 +25,10 @@ pub struct Style {
 
 impl Style {
     fn validate(self) -> io::Result<()> {
-        if [self.font, self.background, self.spacing, self.density]
-            .into_iter()
-            .any(|v| v > 2)
+        if self.font > 7
+            || [self.background, self.spacing, self.density]
+                .into_iter()
+                .any(|v| v > 2)
         {
             return Err(invalid());
         }
@@ -122,6 +124,100 @@ impl ThemePreset {
     }
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Design {
+    pub title: String,
+    pub cover: String,
+    pub banner: String,
+    pub avatar: String,
+    pub logo: String,
+}
+
+impl Design {
+    pub fn fields(&self) -> [&str; 5] {
+        [
+            &self.title,
+            &self.cover,
+            &self.banner,
+            &self.avatar,
+            &self.logo,
+        ]
+    }
+}
+
+/// One Apply action. A bad field must not poison unrelated autosaves.
+#[derive(Debug)]
+pub enum AppearanceChange {
+    Game(u32, Design),
+    Brand { name: String, icon: String },
+    Wallpaper(String),
+}
+
+fn invalid_field(field: &str) -> bool {
+    field.len() > 4096 || field.chars().any(char::is_control)
+}
+
+impl AppearanceChange {
+    /// Validate only newly selected files. A moved image must not prevent
+    /// renaming a game or clearing another field. No disk access here.
+    pub fn changed_images(
+        &self,
+        profile: &Profile,
+    ) -> Result<Vec<(&'static str, String)>, &'static str> {
+        let mut images = Vec::new();
+        let mut add = |label, next: &str, old: &str| {
+            if !next.is_empty() && next != old {
+                images.push((label, next.to_owned()));
+            }
+        };
+        match self {
+            Self::Game(id, d) => {
+                if *id == 0 || d.fields().into_iter().any(invalid_field) {
+                    return Err("Проверьте длину полей и уберите управляющие символы.");
+                }
+                let empty = Design::default();
+                let old = profile.designs.get(id).unwrap_or(&empty);
+                add("Обложка", &d.cover, &old.cover);
+                add("Аватар", &d.avatar, &old.avatar);
+                add("Фон игры", &d.banner, &old.banner);
+                add("Логотип игры", &d.logo, &old.logo);
+            }
+            Self::Brand { name, icon } => {
+                if invalid_field(name) || name.chars().count() > 40 {
+                    return Err("Укажите название клиента в одну строку до 40 символов.");
+                }
+                if invalid_field(icon) {
+                    return Err("Проверьте длину и символы в пути к логотипу.");
+                }
+                add("Логотип клиента", icon, &profile.brand_icon);
+            }
+            Self::Wallpaper(path) => {
+                if invalid_field(path) {
+                    return Err("Проверьте длину и символы в пути к фону.");
+                }
+                add("Фон клиента", path, &profile.wallpaper);
+            }
+        }
+        Ok(images)
+    }
+
+    pub fn apply(self, profile: &mut Profile) {
+        match self {
+            Self::Game(id, design) if design == Design::default() => {
+                profile.designs.remove(&id);
+            }
+            Self::Game(id, design) => {
+                profile.designs.insert(id, design);
+            }
+            Self::Brand { name, icon } => {
+                profile.brand = name;
+                profile.brand_icon = icon;
+            }
+            Self::Wallpaper(path) => profile.wallpaper = path,
+        }
+    }
+}
+
 /// Per-user preferences and game metadata, keyed by Steam app ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Profile {
@@ -137,6 +233,11 @@ pub struct Profile {
     pub hidden: BTreeSet<u32>,
     pub collections: BTreeMap<String, BTreeSet<u32>>,
     pub notes: BTreeMap<u32, String>,
+    pub designs: BTreeMap<u32, Design>,
+    pub local_games: BTreeMap<u32, LocalGame>,
+    pub wallpaper: String,
+    pub brand: String,
+    pub brand_icon: String,
 }
 
 impl Default for Profile {
@@ -154,6 +255,11 @@ impl Default for Profile {
             hidden: BTreeSet::new(),
             collections: BTreeMap::new(),
             notes: BTreeMap::new(),
+            designs: BTreeMap::new(),
+            local_games: BTreeMap::new(),
+            wallpaper: String::new(),
+            brand: String::new(),
+            brand_icon: String::new(),
         }
     }
 }
@@ -216,6 +322,14 @@ impl Profile {
     /// Write to a new sibling, then replace the previous file in one rename.
     /// A failed write or rename leaves the last saved version in place.
     pub fn save(&self, path: &Path) -> io::Result<()> {
+        self.save_to(path, false)
+    }
+
+    pub(crate) fn save_new(&self, path: &Path) -> io::Result<()> {
+        self.save_to(path, true)
+    }
+
+    fn save_to(&self, path: &Path, create_only: bool) -> io::Result<()> {
         self.validate()?;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
@@ -230,10 +344,16 @@ impl Profile {
                 Err(error) => return Err(error),
             }
         };
-        let result = self
-            .write_file(file)
-            .and_then(|()| fs::rename(&temporary, path));
-        if result.is_err() {
+        let result = self.write_file(file).and_then(|()| {
+            if create_only {
+                // Publish only a complete profile, without clobbering a
+                // recovery copy another instance created after startup.
+                fs::hard_link(&temporary, path)
+            } else {
+                fs::rename(&temporary, path)
+            }
+        });
+        if create_only || result.is_err() {
             let _ = fs::remove_file(temporary);
         }
         result
@@ -263,6 +383,18 @@ impl Profile {
         for (name, ids) in &self.collections {
             write!(out, "collection\t{name}")?;
             write_ids(&mut out, ids)?;
+        }
+        if !self.wallpaper.is_empty() {
+            writeln!(out, "wallpaper\t{}", self.wallpaper)?;
+        }
+        if !self.brand.is_empty() || !self.brand_icon.is_empty() {
+            writeln!(out, "brand\t{}\t{}", self.brand, self.brand_icon)?;
+        }
+        for (id, design) in &self.designs {
+            writeln!(out, "design\t{id}\t{}", design.fields().join("\t"))?;
+        }
+        for (id, game) in &self.local_games {
+            writeln!(out, "local\t{id}\t{}\t{}", game.last_played, game.path)?;
         }
         for (id, note) in &self.notes {
             write!(out, "note\t{id}\t")?;
@@ -309,6 +441,45 @@ impl Profile {
         for line in lines {
             let (kind, rest) = line.split_once('\t').ok_or_else(invalid)?;
             match kind {
+                "local" => {
+                    let (id, data) = rest.split_once('\t').ok_or_else(invalid)?;
+                    let (time, path) = data.split_once('\t').ok_or_else(invalid)?;
+                    let id = id.parse().map_err(|_| invalid())?;
+                    let game = LocalGame {
+                        path: path.to_owned(),
+                        last_played: time.parse().map_err(|_| invalid())?,
+                    };
+                    if profile.local_games.insert(id, game).is_some() {
+                        return Err(invalid());
+                    }
+                }
+                "wallpaper" if profile.wallpaper.is_empty() && !rest.is_empty() => {
+                    profile.wallpaper = rest.to_owned();
+                }
+                "brand" if profile.brand.is_empty() && profile.brand_icon.is_empty() => {
+                    let (name, icon) = rest.split_once('\t').ok_or_else(invalid)?;
+                    profile.brand = name.into();
+                    profile.brand_icon = icon.into();
+                }
+                "design" => {
+                    let mut fields = rest.split('\t');
+                    let id = fields
+                        .next()
+                        .ok_or_else(invalid)?
+                        .parse()
+                        .map_err(|_| invalid())?;
+                    let mut field = || fields.next().map(str::to_owned).ok_or_else(invalid);
+                    let design = Design {
+                        title: field()?,
+                        cover: field()?,
+                        banner: field()?,
+                        avatar: field()?,
+                        logo: field()?,
+                    };
+                    if fields.next().is_some() || profile.designs.insert(id, design).is_some() {
+                        return Err(invalid());
+                    }
+                }
                 "style" if !has_style => {
                     profile.style = Style::parse(rest)?;
                     has_style = true;
@@ -346,6 +517,17 @@ impl Profile {
     fn validate(&self) -> io::Result<()> {
         self.preset().validate()?;
         if self.layout > 3
+            || self
+                .local_games
+                .iter()
+                .any(|(&id, game)| !game.valid_record(id))
+            || self.designs.contains_key(&0)
+            || self
+                .designs
+                .values()
+                .flat_map(Design::fields)
+                .chain([self.wallpaper.as_str(), &self.brand, &self.brand_icon])
+                .any(invalid_field)
             || self.sort > 3
             || self.favorites.contains(&0)
             || self.hidden.contains(&0)
@@ -485,6 +667,52 @@ mod tests {
     }
 
     #[test]
+    fn local_launch_history_survives_a_missing_executable_and_preserves_membership() {
+        let fixture = Fixture::new();
+        let mut p = Profile::default();
+        let game = LocalGame {
+            path: fixture.0.join("Missing Game.exe").to_str().unwrap().into(),
+            last_played: 1234,
+        };
+        let id = p.add_local(game, &[]).unwrap();
+        p.favorites.insert(id);
+        p.collections.insert("Local".into(), [id].into());
+        p.set_note(id, "Checkpoint");
+        p.save(&fixture.path()).unwrap();
+        let loaded = Profile::load(&fixture.path()).unwrap();
+        let local = &loaded.local_games[&id];
+        assert!(local.launch().is_err());
+        assert_eq!(local.entry(id).last_played, Some(1234));
+        assert_eq!(p, loaded);
+    }
+
+    #[test]
+    fn custom_design_roundtrips_without_allowing_extra_records() {
+        let fixture = Fixture::new();
+        let mut p = Profile {
+            wallpaper: r"D:\Фон.png".into(),
+            brand: "Моя библиотека".into(),
+            brand_icon: r"D:\Значок.png".into(),
+            ..Default::default()
+        };
+        p.designs.insert(
+            42,
+            super::Design {
+                title: "Игра".into(),
+                avatar: "a".into(),
+                logo: "b".into(),
+                banner: "c".into(),
+                cover: "d".into(),
+            },
+        );
+        p.save(&fixture.path()).unwrap();
+        assert_eq!(Profile::load(&fixture.path()).unwrap(), p);
+        p.wallpaper.push_str("\nhidden\t5");
+        assert!(p.save(&fixture.path()).is_err());
+        assert_eq!(Profile::load(&fixture.path()).unwrap().designs, p.designs);
+    }
+
+    #[test]
     fn missing_profile_uses_defaults_and_saved_profile_can_be_replaced() {
         let fixture = Fixture::new();
         let path = fixture.path();
@@ -612,7 +840,7 @@ mod tests {
         let path = fixture.path().with_file_name("theme.txt");
         let preset = ThemePreset {
             style: Style {
-                font: 2,
+                font: 7,
                 background: 1,
                 spacing: 2,
                 density: 1,
@@ -628,6 +856,7 @@ mod tests {
         for bad in [
             "RustSteamTheme/2\t1\t0\t0\t0\t0\t0",
             "RustSteamTheme/1\t6\t0\t0\t0\t0\t0",
+            "RustSteamTheme/1\t1\t0\t8\t0\t0\t0",
             "RustSteamTheme/1\t1\t0\t0\t3\t0\t0",
             "RustSteamTheme/1\t1\t0\t0\t0\t0",
             "RustSteamTheme/1\t1\t0\t0\t0\t0\t0\nextra",

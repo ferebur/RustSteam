@@ -26,6 +26,10 @@ fn summarize(games: &[InstalledGame]) -> (SharedString, Vec<StorageGroup>) {
     let mut libraries = BTreeMap::<&Path, Vec<&InstalledGame>>::new();
     let mut total = 0u128;
     for game in games {
+        // Local shortcuts have no Steam manifest or measured installation size.
+        if game.install_dir.is_empty() && game.state_flags == 0 {
+            continue;
+        }
         libraries.entry(&game.library).or_default().push(game);
         total += u128::from(game.size_on_disk);
     }

@@ -24,6 +24,15 @@ fn bounds(area: ChatBounds) -> wry::Rect {
 }
 
 pub(crate) fn wire(app: &AppWindow) {
+    let external = app.as_weak();
+    app.on_browser_chat(move || {
+        if let Some(app) = external.upgrade() {
+            crate::ui::dispatch(&app, || {
+                ruststeam::steam::launch::open_chat_page().map_err(|e| e.to_string())?;
+                Ok("Чат открыт в браузере.")
+            });
+        }
+    });
     let chat = Rc::new(RefCell::new(None::<Chat>));
     let weak = app.as_weak();
     let current = Rc::clone(&chat);
@@ -97,7 +106,7 @@ pub(crate) fn wire(app: &AppWindow) {
                     app.invoke_chat_resized();
                 }
                 Err(err) => app.set_friends_hint(
-                    format!("Не удалось открыть чат Steam: {err}. Откройте панель заново.").into(),
+                    format!("Не удалось открыть чат Steam. Нажмите «В браузере». {err}").into(),
                 ),
             }
         }) {
@@ -116,10 +125,31 @@ fn open_chat(
     let profile = std::path::PathBuf::from(local)
         .join("RustSteam")
         .join("SteamChat");
+    match build_chat(parent, app, profile, false) {
+        Ok(view) => Ok(view),
+        Err(first) => {
+            let Some(dir) = ruststeam::data::private_alternative() else {
+                return Err(first);
+            };
+            // Do not reuse or copy a locked WebView profile. The isolated
+            // session deliberately does not persist sign-in across restarts.
+            build_chat(parent, app, dir.join("ChatPrivate"), true)
+                .map_err(|second| format!("{first} • {second}"))
+        }
+    }
+}
+
+fn build_chat(
+    parent: &slint::winit_030::winit::window::Window,
+    app: &AppWindow,
+    profile: std::path::PathBuf,
+    private: bool,
+) -> Result<Chat, String> {
     let mut context = wry::WebContext::new(Some(profile));
     let close = app.as_weak();
     let loaded = app.as_weak();
     let view = wry::WebViewBuilder::new_with_web_context(&mut context)
+        .with_incognito(private)
         .with_url(CHAT_URL)
         .with_navigation_handler(|url| chat_navigation_allowed(&url))
         .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)

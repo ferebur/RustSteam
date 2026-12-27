@@ -2,7 +2,9 @@
 //! without opening a window. The binary in `src/main.rs` links this crate.
 
 pub mod controller;
+pub mod data;
 pub mod home;
+pub mod local;
 pub mod log;
 pub mod profile;
 pub mod search;

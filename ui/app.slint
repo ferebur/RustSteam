@@ -2,7 +2,8 @@ import { LineEdit, ListView, ScrollView } from "std-widgets.slint";
 import { Action, EmptyState, Hint, Theme, NavItem } from "controls.slint";
 import { Cover, Art, GameEntry, GameStatus } from "games.slint";
 import { LibraryPage, Scope, Filter } from "library.slint";
-import { Appearance, Collection, CollectionDialog, GameDetails, Edit } from "personal.slint";
+import { Appearance, Collection, CollectionDialog, GameDetails, Edit, FileTarget } from "personal.slint";
+export { FileTarget }
 import { StoragePage, StorageGroup, StorageItem } from "storage.slint";
 import { HomePage, HomeBlock, HomeKind, HomeNote, HomeData } from "home.slint";
 
@@ -80,6 +81,8 @@ component DownloadRow inherits Rectangle {
 }
 
 component PathEditor inherits Rectangle {
+    in property <bool> browse-enabled;
+    callback browse;
     in property <string> title;
     in property <string> current;
     in property <string> placeholder;
@@ -112,6 +115,9 @@ component PathEditor inherits Rectangle {
                 horizontal-stretch: 1;
                 accepted(txt) => { root.apply(txt); }
             }
+            if root.browse-enabled : Action {
+                label: "Обзор"; enabled: !root.busy; clicked => { root.browse(); }
+            }
             Action {
                 label: "Применить";
                 enabled: !root.busy;
@@ -129,7 +135,7 @@ component PathEditor inherits Rectangle {
 }
 
 export component AppWindow inherits Window {
-    title: "RustSteam";
+    title: root.brand-name == "" ? "RustSteam" : root.brand-name + " · RustSteam";
     min-width: 780px;
     min-height: 360px;
     preferred-width: 1220px;
@@ -165,11 +171,25 @@ export component AppWindow inherits Window {
     private property <bool> pad-session;
     private property <bool> navigating: root.couch || root.pad-session;
     in property <bool> window-focused;
-    in-out property <bool> refresh-after-game;
+    in property <bool> steam-game-running;
+    in-out property <int> launch-checks;
+    in-out property <bool> checking-status;
+    callback check-running;
+    private property <bool> watching-game: root.window-focused && !root.minimized
+        && (root.library || root.home) && !root.friends-open && !root.busy
+        && (root.steam-game-running || root.launch-checks > 0);
     changed window-focused => {
-        if root.window-focused && root.refresh-after-game {
-            root.refresh-after-game = false;
-            if (root.library || root.home) && !root.busy { root.nav-clicked(root.active-section); }
+        if root.watching-game && root.launch-checks > 0 { root.nav-clicked(root.active-section); }
+        else if root.watching-game && !root.checking-status { root.check-running(); }
+    }
+    Timer {
+        interval: 3s;
+        running: root.watching-game;
+        triggered => {
+            if !root.checking-status {
+                root.launch-checks = max(0, root.launch-checks - 1);
+                root.check-running();
+            }
         }
     }
     out property <bool> controller-active: root.window-focused && !root.minimized && root.library
@@ -205,8 +225,14 @@ export component AppWindow inherits Window {
     in-out property <int> density-index <=> Theme.density-index;
     in property <bool> theme-busy;
     in property <string> theme-message;
-    callback transfer-theme(bool);
+    in property <string> theme-location;
+    in property <bool> art-busy;
+    in property <bool> file-busy;
+    callback browse-file(FileTarget);
+    callback add-local(string);
+    callback transfer-theme(bool, string);
     in property <string> profile-error;
+    callback retry-save();
     in property <string> steam-root-text: "Определение пути Steam…";
     in-out property <string> steam-path-text;
     in-out property <string> games-path-text;
@@ -221,6 +247,23 @@ export component AppWindow inherits Window {
     private property <Edit> collection-action: Edit.create;
 
     in property <string> friends-hint: "Открываем чат Steam…";
+    in property <string> profile-location;
+    in property <string> executable-location;
+    in-out property <string> custom-title;
+    in-out property <string> custom-cover;
+    in-out property <string> custom-avatar;
+    in-out property <string> custom-banner;
+    in-out property <string> custom-logo;
+    in-out property <bool> designing;
+    in-out property <string> brand-draft;
+    in-out property <string> icon-draft;
+    in-out property <string> wallpaper-draft;
+    in property <string> wallpaper-path;
+    in property <image> wallpaper-image;
+    in property <image> brand-image;
+    in property <string> brand-name;
+    in property <string> brand-icon;
+    callback browser-chat;
     in-out property <bool> friends-open;
     private property <bool> friends-expanded;
     out property <ChatBounds> chat-bounds: {
@@ -248,6 +291,7 @@ export component AppWindow inherits Window {
     changed collection-editor => { if !root.collection-editor { shortcuts.focus(); } }
     changed details-open => {
         shortcuts.focus();
+        root.designing = false;
         if root.home && !root.details-open { root.rebuild(); }
     }
     changed friends-open => {
@@ -259,8 +303,8 @@ export component AppWindow inherits Window {
     changed minimized => {
         if !root.minimized && root.active-section != Section.settings { root.nav-clicked(root.active-section); }
     }
-    changed status-hint => { if root.status-hint != "" { toast-timeout.restart(); } }
-    toast-timeout := Timer { interval: 4500ms; running: false; triggered => { root.status-hint = ""; self.stop(); } }
+    changed status-hint => { if root.status-hint != "" && toast-timeout.running { toast-timeout.restart(); } }
+    toast-timeout := Timer { interval: 4500ms; running: root.status-hint != ""; triggered => { root.status-hint = ""; } }
     private property <bool> library: root.active-section == Section.library;
     private property <bool> home: root.active-section == Section.home;
     private property <bool> downloads: root.active-section == Section.downloads;
@@ -280,6 +324,10 @@ export component AppWindow inherits Window {
         if !root.library { root.nav-clicked(Section.library); }
         root.rebuild();
     }
+    public function show-added-game(id: int) {
+        root.browse(Scope.all, "");
+        root.details(id);
+    }
     function collection-dialog(action: Edit) {
         root.collection-action = action;
         root.collection-error = "";
@@ -294,7 +342,8 @@ export component AppWindow inherits Window {
     }
 
     function confirm-game() {
-        if root.details-open { root.game-clicked(root.selected-game.app-id); }
+        if root.details-open && root.designing { root.edit(Edit.design, root.selected-game.app-id, ""); }
+        else if root.details-open { root.game-clicked(root.selected-game.app-id); }
         else if root.focused-id != 0 { root.details(root.focused-id); }
     }
 
@@ -326,6 +375,16 @@ export component AppWindow inherits Window {
     private property <int> cursor;
     private property <bool> restore-search;
     out property <bool> palette-open;
+    public function toggle-palette() {
+        if root.palette-open { root.close-palette(); return; }
+        if root.collection-editor || root.friends-open || root.details-open { return; }
+        root.restore-search = search.has-focus;
+        command-input.text = "";
+        root.cursor = 0;
+        root.commands = root.find-commands("");
+        root.palette-open = true;
+        command-input.focus();
+    }
     function close-palette() {
         root.palette-open = false;
         root.commands = [];
@@ -349,6 +408,11 @@ export component AppWindow inherits Window {
 
     shortcuts := FocusScope {
         capture-key-pressed(ev) => {
+            if ev.modifiers.control && !ev.modifiers.alt && !ev.modifiers.shift
+                && (ev.text == "k" || ev.text == "K" || ev.text == "л" || ev.text == "Л") {
+                if !ev.repeat { root.toggle-palette(); }
+                return accept;
+            }
             if root.palette-open {
                 if ev.text == Key.Escape { root.close-palette(); }
                 else if ev.text == Key.DownArrow { root.cursor = min(root.cursor + 1, max(0, root.commands.length - 1)); }
@@ -379,15 +443,6 @@ export component AppWindow inherits Window {
                     return accept;
                 }
                 return reject;
-            }
-            if ev.modifiers.control && (ev.text == "k" || ev.text == "K" || ev.text == "л" || ev.text == "Л") {
-                root.restore-search = search.has-focus;
-                command-input.text = "";
-                root.cursor = 0;
-                root.commands = root.find-commands("");
-                root.palette-open = true;
-                command-input.focus();
-                return accept;
             }
             if ev.modifiers.control && (ev.text == "f" || ev.text == "F" || ev.text == "а" || ev.text == "А") {
                 if !root.library { root.browse(Scope.all, ""); }
@@ -428,6 +483,10 @@ export component AppWindow inherits Window {
             }
             return reject;
         }
+        if root.wallpaper-image.width > 0 : Image {
+            width: 100%; height: 100%; source: root.wallpaper-image;
+            image-fit: cover; opacity: 0.38;
+        }
         sidebar := Rectangle {
             x: 0px;
             width: root.side-width;
@@ -443,10 +502,13 @@ export component AppWindow inherits Window {
                     alignment: start;
                     padding-left: 5px;
                     cross-axis-alignment: center;
-                    Image { width: 35px; height: 35px; source: @image-url("ruststeam-64.png"); }
+                    Image { width: 35px; height: 35px; image-fit: contain;
+                        source: root.brand-image.width > 0 ? root.brand-image : @image-url("ruststeam-64.png"); }
                     Rectangle { width: 5px; }
-                    Text { text: "Rust"; font-size: 20px; font-weight: 800; color: Theme.text; }
-                    Text { text: "Steam"; font-size: 20px; font-weight: 800; color: Theme.accent; }
+                    if root.brand-name == "" : Text { text: "Rust"; font-size: 20px; font-weight: 800; color: Theme.text; }
+                    if root.brand-name == "" : Text { text: "Steam"; font-size: 20px; font-weight: 800; color: Theme.accent; }
+                    if root.brand-name != "" : Text { text: root.brand-name; width: root.side-width - 72px;
+                        overflow: elide; font-size: 17px; font-weight: 700; color: Theme.accent; }
                 }
                 ScrollView {
                     vertical-stretch: 1;
@@ -534,6 +596,13 @@ export component AppWindow inherits Window {
                 }
                 Rectangle { height: 1px; background: Theme.line; }
                 NavItem {
+                    label: "Добавить игру";
+                    icon: @image-url("icons/plus.svg");
+                    clicked => {
+                        if root.editable && !root.file-busy { root.browse-file(FileTarget.executable); }
+                    }
+                }
+                NavItem {
                     label: "Друзья";
                     icon: @image-url("icons/friends.svg");
                     active: root.friends-open;
@@ -610,7 +679,10 @@ export component AppWindow inherits Window {
                                 }
                             }
                         }
-                        if root.search-text == "" && search-box.width > 185px : Text { text: "Ctrl+F"; font-size: 11px; color: Theme.muted; }
+                        if root.search-text == "" && search-box.width > 185px : Action {
+                            height: 28px; label: "Ctrl+K"; description: "Поиск игр и разделов (Ctrl+K)";
+                            clicked => { root.toggle-palette(); }
+                        }
                         if root.search-text != "" : Action {
                             square: true; tab: true; width: 24px; height: 24px;
                             icon: @image-url("icons/close.svg");
@@ -659,7 +731,11 @@ export component AppWindow inherits Window {
                     }
                 }
             }
-            if root.profile-error != "" : Hint { text: root.profile-error; color: #ffa191; }
+            if root.profile-error != "" : HorizontalLayout {
+                spacing: 8px;
+                Hint { horizontal-stretch: 1; text: root.profile-error; color: #ffa191; }
+                if root.editable : Action { label: "Повторить"; clicked => { root.retry-save(); } }
+            }
             if root.home : HomePage {
                 data: root.home-data;
                 show-hero: root.show-hero;
@@ -753,14 +829,69 @@ export component AppWindow inherits Window {
                     alignment: start;
                     spacing: Theme.gap;
                     Appearance {
-                        available: root.editable && !root.theme-busy;
+                        available: root.editable && !root.theme-busy && !root.art-busy && !root.file-busy;
                         message: root.theme-message;
-                        transfer(exporting) => { root.transfer-theme(exporting); }
+                        theme-location: root.theme-location;
+                        transfer(exporting) => {
+                            if exporting { root.transfer-theme(true, ""); }
+                            else { root.browse-file(FileTarget.theme); }
+                        }
                         show-art <=> root.show-art;
                         show-hero <=> root.show-hero;
                         layout-mode <=> root.layout-mode;
                         edited => { root.edit(Edit.preferences, 0, ""); }
                         reset => { root.edit(Edit.reset, 0, ""); }
+                    }
+                    Rectangle {
+                        background: Theme.panel; border-radius: 14px;
+                        VerticalLayout {
+                            padding: 20px; spacing: 10px;
+                            Text { text: "Название и логотип клиента"; color: Theme.text; font-size: 17px; font-weight: 600; }
+                            Hint { text: "До 40 символов. Логотип появится в боковой панели."; }
+                            HorizontalLayout {
+                                height: 36px; spacing: 10px;
+                                Image { width: 36px; image-fit: contain;
+                                    source: root.brand-image.width > 0 ? root.brand-image : @image-url("ruststeam-64.png"); }
+                                LineEdit { accessible-label: "Название клиента"; text <=> root.brand-draft;
+                                    enabled: root.editable && !root.art-busy; placeholder-text: "RustSteam";
+                                    accepted => { root.edit(Edit.brand, 0, ""); } }
+                                Action { label: "Применить"; primary: true; enabled: root.editable && !root.art-busy;
+                                    clicked => { root.edit(Edit.brand, 0, ""); } }
+                                Action { label: "Сбросить"; enabled: root.editable && !root.art-busy; clicked => {
+                                    root.brand-draft = ""; root.icon-draft = ""; root.edit(Edit.brand, 0, "");
+                                } }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px; height: 36px;
+                                LineEdit { accessible-label: "Логотип клиента"; text <=> root.icon-draft;
+                                    enabled: root.editable && !root.art-busy; placeholder-text: "Путь к логотипу PNG или JPEG";
+                                    accepted => { root.edit(Edit.brand, 0, ""); } }
+                                Action { label: "Обзор"; enabled: root.editable && !root.art-busy && !root.file-busy;
+                                    clicked => { root.browse-file(FileTarget.brand); } }
+                            }
+                        }
+                    }
+                    PathEditor {
+                        title: "Фон клиента";
+                        browse-enabled: true;
+                        browse => { root.browse-file(FileTarget.wallpaper); }
+                        current: root.wallpaper-path == "" ? "Фон темы" : root.wallpaper-path;
+                        placeholder: "Полный путь к изображению";
+                        description: "PNG или JPG до 8 МиБ и 4096 px по каждой стороне. Сброс вернёт фон темы.";
+                        busy: !root.editable || root.art-busy;
+                        path <=> root.wallpaper-draft;
+                        apply(txt) => { root.edit(Edit.wallpaper, 0, txt); }
+                        reset => { self.path = ""; root.edit(Edit.wallpaper, 0, ""); }
+                    }
+                    Rectangle {
+                        background: Theme.panel; border-radius: 14px;
+                        VerticalLayout {
+                            padding: 20px; spacing: 8px;
+                            Text { text: "Локальные данные"; color: Theme.text; font-size: 17px; font-weight: 600; }
+                            Hint { text: "Приложение · " + root.executable-location; wrap: char-wrap; }
+                            Hint { text: "Профиль · " + root.profile-location; wrap: char-wrap; }
+                            Hint { text: "Избранное, коллекции и заметки доступны во всех копиях RustSteam, которые открывают этот профиль."; }
+                        }
                     }
                     PathEditor {
                         title: "Каталог Steam";
@@ -800,6 +931,14 @@ export component AppWindow inherits Window {
                 collections: root.collections;
                 editable: root.editable;
                 note <=> root.note-text;
+                custom-title <=> root.custom-title;
+                custom-cover <=> root.custom-cover;
+                custom-banner <=> root.custom-banner;
+                custom-avatar <=> root.custom-avatar;
+                custom-logo <=> root.custom-logo;
+                designing <=> root.designing;
+                checking: root.art-busy || root.file-busy;
+                browse(target) => { root.browse-file(target); }
                 edit(action, id, value) => { root.edit(action, id, value); }
                 launch => { root.game-clicked(root.selected-game.app-id); }
                 steam => { root.update-clicked(root.selected-game.app-id); }
@@ -885,12 +1024,13 @@ export component AppWindow inherits Window {
                     spacing: 8px;
                     cross-axis-alignment: center;
                     Text {
-                        text: "Друзья";
+                        text: "Чат";
                         color: Theme.text;
                         font-weight: 700;
                         font-size: 20px;
                         horizontal-stretch: 1;
                     }
+                    Action { label: "В браузере"; clicked => { root.browser-chat(); } }
                     Action {
                         label: root.friends_expanded ? "Свернуть" : "Развернуть";
                         enabled: root.friends_open;
@@ -925,10 +1065,12 @@ export component AppWindow inherits Window {
                 border-width: 1px;
                 TouchArea { clicked => { command-input.focus(); } }
                 if command-input.text == "" : Text {
-                    x: 20px; height: 52px; text: "Поиск игр и разделов"; color: Theme.muted;
+                    x: 20px; y: 0px; height: 52px; vertical-alignment: center;
+                    text: "Поиск игр и разделов"; color: Theme.muted;
                 }
                 command-input := TextInput {
-                    x: 20px; width: parent.width - 40px; height: 52px;
+                    accessible-label: "Поиск игр и разделов";
+                    x: 20px; y: 0px; width: parent.width - 40px; height: 52px;
                     color: Theme.text; single-line: true; vertical-alignment: center;
                     edited => { root.cursor = 0; root.commands = root.find-commands(self.text); }
                 }

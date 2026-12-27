@@ -110,7 +110,7 @@ fn collect(dir: &Path, kind: Kind, descend: bool, files: &mut Vec<Candidate>) {
     }
 }
 
-fn decode(path: &Path, kind: Kind) -> Option<RgbImage> {
+fn read_image(path: &Path) -> Option<image::DynamicImage> {
     let metadata = fs::symlink_metadata(path).ok()?;
     if !metadata.is_file() || metadata.len() > 8 * 1024 * 1024 {
         return None;
@@ -121,7 +121,11 @@ fn decode(path: &Path, kind: Kind) -> Option<RgbImage> {
     limits.max_image_height = Some(4096);
     limits.max_alloc = Some(32 * 1024 * 1024);
     reader.limits(limits);
-    let image = reader.decode().ok()?;
+    reader.decode().ok()
+}
+
+fn decode(path: &Path, kind: Kind) -> Option<RgbImage> {
+    let image = read_image(path)?;
     let (width, height) = kind.bounds();
     if image.width() > width || image.height() > height {
         if let Some(result) = image
@@ -134,6 +138,99 @@ fn decode(path: &Path, kind: Kind) -> Option<RgbImage> {
     } else {
         Some(image.into_rgb8())
     }
+}
+
+// Only explicitly selected local image files are accepted, never network paths.
+fn local_file(value: &str) -> Option<&Path> {
+    let path = Path::new(value);
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    if !path.is_absolute() || !matches!(ext.as_str(), "png" | "jpg" | "jpeg") {
+        return None;
+    }
+    #[cfg(windows)]
+    if !matches!(path.components().next(),Some(std::path::Component::Prefix(p)) if matches!(p.kind(),std::path::Prefix::Disk(_)))
+    {
+        return None;
+    }
+    Some(path)
+}
+
+/// Decode with the same limits used by the renderer, on the profile worker.
+pub fn valid_image(value: &str) -> bool {
+    local_file(value).and_then(read_image).is_some()
+}
+
+pub fn wallpaper(value: &str) -> Option<RgbImage> {
+    let image = read_image(local_file(value)?)?;
+    Some(if image.width() > 1920 || image.height() > 1080 {
+        image.thumbnail(1920, 1080).into_rgb8()
+    } else {
+        image.into_rgb8()
+    })
+}
+
+pub fn brand_icon(value: &str) -> Option<image::RgbaImage> {
+    let image = read_image(local_file(value)?)?;
+    Some(image.thumbnail(96, 96).into_rgba8())
+}
+
+/// Compose only requested visible images on the decoder thread.
+pub fn decorate(
+    design: &crate::profile::Design,
+    kind: Kind,
+    fallback: impl FnOnce() -> Option<RgbImage>,
+) -> (Option<RgbImage>, bool) {
+    let (base, mark) = match kind {
+        Kind::Header => (&design.cover, &design.avatar),
+        Kind::Hero => (&design.banner, &design.logo),
+    };
+    let selected = local_file(base).and_then(|p| decode(p, kind));
+    let invalid = !base.is_empty() && selected.is_none();
+    let pixels = selected.or_else(fallback);
+    if mark.is_empty() {
+        return (pixels, invalid);
+    }
+    let Some(overlay) = local_file(mark).and_then(read_image) else {
+        return (pixels, true);
+    };
+    let (w, h) = kind.bounds();
+    let mut pixels = pixels.unwrap_or_else(|| RgbImage::from_pixel(w, h, image::Rgb([26, 30, 44])));
+    let (w, h) = pixels.dimensions();
+    // Slint center-crops the base. Anchor the mark inside the visible
+    // landscape region even when the source is a square or a portrait.
+    let (visible_w, visible_h) = match kind {
+        Kind::Header => (w.min(h * 2), h.min(w * 2 / 5)),
+        Kind::Hero => (w.min(h * 3), h.min(w / 4)),
+    };
+    let pad = visible_w.min(visible_h) / 16;
+    let max_width = if kind == Kind::Hero {
+        visible_w / 3
+    } else {
+        visible_h / 3
+    };
+    let overlay = overlay
+        .thumbnail(max_width.max(1).min(w), (visible_h / 3).max(1))
+        .into_rgba8();
+    let left = if kind == Kind::Hero {
+        (w - overlay.width()) / 2
+    } else {
+        (w - visible_w) / 2 + pad
+    };
+    let top = if kind == Kind::Hero {
+        (h - overlay.height()) / 2
+    } else {
+        ((h + visible_h) / 2).saturating_sub(overlay.height() + pad)
+    };
+    for (x, y, src) in overlay.enumerate_pixels() {
+        if let Some(dst) = pixels.get_pixel_mut_checked(left + x, top + y) {
+            let alpha = u32::from(src[3]);
+            for c in 0..3 {
+                dst[c] = ((u32::from(src[c]) * alpha + u32::from(dst[c]) * (255 - alpha) + 127)
+                    / 255) as u8;
+            }
+        }
+    }
+    (Some(pixels), invalid)
 }
 
 /// Fast path for a modest RGB downscale (typical Steam heroes are 1920x620).
@@ -258,6 +355,44 @@ mod tests {
         for kind in [Kind::Header, Kind::Hero] {
             assert_eq!(load(&cache.0, 440, kind).unwrap().dimensions(), (60, 90));
         }
+    }
+
+    #[test]
+    fn overlays_preserve_alpha_and_missing_custom_files_keep_fallback() {
+        let cache = Cache::new("overlay");
+        let logo = cache.path("logo.png");
+        image::RgbaImage::from_pixel(12, 12, image::Rgba([200, 0, 0, 128]))
+            .save(&logo)
+            .unwrap();
+        let design = crate::profile::Design {
+            logo: logo.to_string_lossy().into_owned(),
+            cover: "missing".into(),
+            ..Default::default()
+        };
+        let fallback = || Some(RgbImage::new(90, 45));
+        let (hero, bad) = super::decorate(&design, Kind::Hero, fallback);
+        assert!(!bad);
+        let hero = hero.unwrap();
+        assert_eq!(hero.get_pixel(45, 22)[0], 100);
+        assert_eq!(hero.get_pixel(0, 0)[0], 0);
+        let square = crate::profile::Design {
+            avatar: design.logo.clone(),
+            ..Default::default()
+        };
+        let (cover, bad) = super::decorate(&square, Kind::Header, || Some(RgbImage::new(200, 200)));
+        assert!(!bad);
+        let cover = cover.unwrap();
+        let marked: Vec<_> = cover
+            .enumerate_pixels()
+            .filter(|(_, _, p)| p[0] > 0)
+            .collect();
+        assert!(!marked.is_empty());
+        assert!(marked.iter().all(|(_, y, _)| (60..140).contains(y)));
+        assert_eq!(
+            super::decorate(&design, Kind::Header, fallback),
+            (fallback(), true)
+        );
+        assert!(super::wallpaper(r"\\server\folder\image.jpg").is_none());
     }
 
     #[test]
