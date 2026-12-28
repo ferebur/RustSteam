@@ -337,7 +337,13 @@ export component StoragePage inherits Rectangle {
                         overflow: elide;
                         horizontal-stretch: 1;
                     }
-                    if root.total != "—" : Text { text: "Всего  \{root.total}"; color: Theme.muted; font-size: 13px; }
+                    if root.total != "—" && root.total != root.group.size-text : Text {
+                        text: "Все игры · \{root.total}"; color: Theme.muted; font-size: 13px;
+                    }
+                    if root.group.size-text != "—" && (root.width >= 760px || root.total == root.group.size-text) : Text {
+                        text: root.width < 760px ? "Удерживайте сегмент" : "Удерживайте сегмент, чтобы увидеть игру";
+                        color: Theme.muted; font-size: 13px;
+                    }
                 }
                 Rectangle {
                     height: 24px;
@@ -388,7 +394,11 @@ export component StoragePage inherits Rectangle {
                         Text { text: root.group.items[i].name; color: Theme.muted; font-size: 13px; overflow: elide; horizontal-stretch: 1; }
                     }
                     if root.group.items.length > 3 : Text { text: "Ещё \{root.group.items.length - 3}"; color: Theme.muted; font-size: 13px; }
-                    if root.group.items.length == 0 : Text { text: "Поиск ничего не запускает. Вы сами выбираете, что добавить."; color: Theme.muted; font-size: 13px; overflow: elide; }
+                    if root.group.items.length == 0 : Text {
+                        text: root.group.scannable ? "Поиск ничего не запускает. Вы сами выбираете, что добавить."
+                            : "Для поиска выберите локальный диск.";
+                        color: Theme.muted; font-size: 13px; overflow: elide;
+                    }
                 }
             }
         }

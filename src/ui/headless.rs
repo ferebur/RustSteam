@@ -485,7 +485,8 @@ fn library_clicks_keyboard_and_saved_profile() {
     assert_eq!(app.get_sort_mode(), 1);
     assert_eq!(app.get_game_entries().row_data(0).unwrap().name, "Север");
     draw(&window);
-    click(&window, 85., 396.);
+    // The single + beside the collection heading works without any rows.
+    click(&window, 180., 347.);
     assert!(app.get_collection_editor());
     draw(&window);
     for letter in "Вечер".chars() {
@@ -866,10 +867,19 @@ fn storage_workflow(window: &MinimalSoftwareWindow, events: &Receiver<Event>) {
     window.dispatch_event(WindowEvent::WindowActiveChanged(true));
     let (details, received) = channel();
     app.on_details(move |id| details.send(id).unwrap());
+    let volumes = app.get_storage_groups();
+    assert_eq!(volumes.row_count(), 4);
+    // Show a representative drive label in screenshots. Restore the temporary
+    // folder before sending any scan request to the worker.
+    let preview_volume = || {
+        let mut volume = volumes.row_data(0).unwrap();
+        volume.path = r"C:\".into();
+        app.set_storage_groups(slint::ModelRc::new(slint::VecModel::from(vec![volume])));
+    };
+    preview_volume();
     let base = hover_frame(window, 100., 50.);
     capture_hover(&base, "storage");
     assert!(!app.get_scanning());
-    assert_eq!(app.get_storage_groups().row_count(), 4);
     let green = [0x61, 0xd6, 0xac];
     let ys = (70..245)
         .filter(|&y| pixel(&base, 315, y) == green && pixel(&base, 480, y) == green)
@@ -918,6 +928,22 @@ fn storage_workflow(window: &MinimalSoftwareWindow, events: &Receiver<Event>) {
             pixel(&before, x as usize, y + 43)
         );
     }
+    // Moving away from the pressed segment must cancel the preview even
+    // when the original button is released over another part of the window.
+    let position = LogicalPosition::new(315., y as f32);
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    let away = LogicalPosition::new(320., 45.);
+    window.dispatch_event(WindowEvent::PointerMoved { position: away });
+    draw(window);
+    std::thread::sleep(Duration::from_millis(395));
+    draw(window);
+    let cancelled = hover_frame(window, away.x, away.y);
+    assert_eq!(pixel(&base, 266, y + 52), pixel(&cancelled, 266, y + 52));
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position: away,
+        button,
+    });
+    assert!(received.try_recv().is_err());
     click(window, 315., y as f32);
     assert_eq!(received.try_recv().unwrap(), 1);
     click(window, 1160., y as f32);
@@ -927,21 +953,46 @@ fn storage_workflow(window: &MinimalSoftwareWindow, events: &Receiver<Event>) {
             events.recv_timeout(Duration::from_secs(5)).unwrap()();
         }
     };
-    app.invoke_start_scan();
+    app.set_storage_groups(volumes.clone());
+    draw(window);
+    click(window, 1110., 110.);
     assert!(app.get_scanning());
-    app.invoke_dismiss_scan();
+    draw(window);
+    click(window, 1110., 110.);
+    assert!(app.get_stopping_scan());
     wait();
     assert_eq!(app.get_found_games().row_count(), 0);
     assert!(app.get_scan_message().contains("отменён"));
     app.invoke_start_scan();
+    select_section(&app, Section::Settings);
+    assert!(app.get_stopping_scan());
+    wait();
+    assert_eq!(app.get_found_games().row_count(), 0);
+    select_section(&app, Section::Storage);
+    draw(window);
+    click(window, 1110., 110.);
+    assert!(app.get_scanning());
     wait();
     assert_eq!(app.get_found_games().row_count(), 1);
     assert!(lock_games(&shared).profile.local_games.is_empty());
     assert_eq!(app.get_found_games().row_data(0).unwrap().evidence, "Godot");
+    let found = app.get_found_games();
+    let mut example = found.row_data(0).unwrap();
+    assert!(PathBuf::from(example.path.as_str()).starts_with(&root));
+    example.path = r"C:\Games\Journey\Journey.exe".into();
+    preview_volume();
+    app.set_found_games(slint::ModelRc::new(slint::VecModel::from(vec![example])));
     capture(window, "storage-review");
+    window.set_size(PhysicalSize::new(780, 360));
+    capture(window, "storage-review-compact");
+    window.set_size(PhysicalSize::new(1220, 790));
+    app.set_found_games(found);
+    app.set_storage_groups(volumes.clone());
     app.invoke_accept_found(-1);
     assert!(!app.get_adding_found());
-    app.invoke_accept_found(0);
+    draw(window);
+    click(window, 1140., 366.);
+    assert!(app.get_adding_found());
     app.invoke_accept_found(0);
     wait();
     assert_eq!(

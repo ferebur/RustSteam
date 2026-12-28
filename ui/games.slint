@@ -280,9 +280,12 @@ export component GameCard inherits Rectangle {
             background: root.moving
                 ? Theme.raised : Theme.panel;
             animate background { duration: 100ms; enabled: !Theme.reduced-motion; }
-            drop-shadow-color: root.floating ? #000000.with-alpha(root.progress * 0.28) : transparent;
-            drop-shadow-blur: root.floating ? 8px : 0px;
-            drop-shadow-offset-y: root.floating ? 5px : 0px;
+            // Fast passes over the grid do not need a changing blur mask.
+            // Fade the full shadow in as the card reaches its raised position.
+            private property <float> depth: max(0, (root.progress - 0.8) * 5);
+            drop-shadow-color: self.depth > 0 ? #000000.with-alpha(self.depth * 0.28) : transparent;
+            drop-shadow-blur: self.depth > 0 ? 8px : 0px;
+            drop-shadow-offset-y: self.depth > 0 ? 5px : 0px;
             Cover {
                 y: 0px;
                 height: visual.height - root.footer;

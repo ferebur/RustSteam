@@ -630,11 +630,6 @@ export component AppWindow inherits Window {
                                 clicked => { root.collection-dialog(Edit.create); }
                             }
                         }
-                        if root.collections.length == 0 : NavItem {
-                            label: "Создать";
-                            icon: @image-url("icons/folder.svg");
-                            clicked => { if root.editable { root.collection-dialog(Edit.create); } }
-                        }
                         for collection in root.collections : NavItem {
                             label: collection.name;
                             count: collection.count;
