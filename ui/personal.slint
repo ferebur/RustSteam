@@ -3,7 +3,7 @@ import { Action, GlassSurface, NavItem, Toggle, Hint, Theme } from "controls.sli
 import { Cover, Star, StatusBadge, GameEntry, GameStatus } from "games.slint";
 
 export struct Collection { name: string, count: int, member: bool }
-export enum FileTarget { cover, avatar, banner, logo, brand, wallpaper, theme, executable }
+export enum FileTarget { cover, avatar, banner, logo, brand, wallpaper, theme, executable, direct-exe }
 export enum Edit { favorite, hide, member, create, delete, note, preferences, reset, design, wallpaper, brand,
     toggle-block, block-up, block-down, pin-collection, create-pinned, toggle-start, reset-home }
 
@@ -41,7 +41,6 @@ export component Appearance inherits Rectangle {
     in property <bool> available;
     in property <bool> hover-available;
     callback hover-chosen(int);
-    callback glass-chosen(bool);
     in property <string> message;
     in property <string> theme-location;
     callback transfer(bool);
@@ -187,22 +186,6 @@ export component Appearance inherits Rectangle {
         if Theme.reduced-motion && Theme.card-hover-index != 0 : Hint {
             text: "В Windows отключены эффекты анимации — при наведении только рамка.";
         }
-        Toggle {
-            label: "Жидкое стекло";
-            enabled: root.hover-available;
-            checked: Theme.liquid-glass;
-            toggled => {
-                if root.hover-available {
-                    Theme.liquid-glass = !Theme.liquid-glass;
-                    root.glass-chosen(Theme.liquid-glass);
-                }
-            }
-        }
-        if Theme.liquid-glass : Hint {
-            text: !Theme.transparency-allowed ? "Системная прозрачность отключена: сплошные панели."
-                : Theme.glass-blur-supported ? "GPU: матовое стекло с размытием фона, светлая кромка и объёмные кнопки. Без оптического преломления."
-                : "Программная отрисовка: полупрозрачные панели, светлая кромка и объёмные кнопки. Без размытия и преломления.";
-        }
         HorizontalLayout {
             spacing: 8px;
             cross-axis-alignment: center;
@@ -249,6 +232,8 @@ component DesignField inherits HorizontalLayout {
 
 export component GameDetails inherits Rectangle {
     callback browse(FileTarget);
+    in property <string> direct-exe;
+    callback use-steam;
     in-out property <string> custom-title;
     in-out property <string> custom-cover;
     in-out property <string> custom-banner;
@@ -331,6 +316,25 @@ export component GameDetails inherits Rectangle {
                 DesignField { label: "Логотип"; value <=> root.custom-logo; example: "Поверх фона, лучше PNG с прозрачностью";
                     browse => { root.browse(FileTarget.logo); }
                     enabled: !root.checking; apply => { root.apply-design(); } }
+                if root.game.local-path == "" : VerticalLayout {
+                    spacing: 8px;
+                    Rectangle { height: 1px; background: Theme.line; }
+                    Text { text: "Способ запуска"; color: Theme.text; font-weight: 600; font-size: 16px; }
+                    Hint { text: "Выбирайте EXE только для игр, которые разработчик разрешает запускать без клиента. При обновлении используется Steam."; }
+                    Hint { text: root.direct-exe == "" ? "Сейчас через Steam" : root.direct-exe; wrap: char-wrap; }
+                    HorizontalLayout {
+                        spacing: 8px; alignment: start;
+                        Action {
+                            label: root.direct-exe == "" ? "Выбрать EXE без DRM" : "Сменить EXE";
+                            enabled: !root.checking && root.editable;
+                            clicked => { root.browse(FileTarget.direct-exe); }
+                        }
+                        if root.direct-exe != "" : Action {
+                            label: "Вернуть Steam"; enabled: !root.checking && root.editable;
+                            clicked => { root.use-steam(); }
+                        }
+                    }
+                }
             }
         }
         if root.designing : Rectangle {

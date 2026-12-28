@@ -276,6 +276,13 @@ export component GameCard inherits Rectangle {
     callback update;
     callback hover-changed(bool);
     private property <length> footer: root.couch ? 74px : 62px;
+    // Measure against the resting label, never the animated card width.
+    private property <length> title-width: root.width - 28px - (root.couch ? 44px : 32px);
+    private property <bool> reveal-title: hit.has-hover && measure.preferred-width > root.title-width;
+    measure := Text {
+        visible: false; x: 0px; y: 0px; width: 0px; height: 0px;
+        text: root.game.name; font-size: root.couch ? 21px : Theme.body-size; font-weight: 650;
+    }
 
     // Animate only a progress scalar, not the size of the list delegate.
     // Software rendering does not implement Slint transforms; geometry
@@ -306,7 +313,6 @@ export component GameCard inherits Rectangle {
         width: root.width;
         height: root.height;
         mouse-cursor: pointer;
-        Tooltip { text: @markdown("\{root.game.name}"); }
         clicked => { root.details(); }
         visual := Rectangle {
             x: root.left-edge ? 0px : root.right-edge ? -root.extra-width
@@ -363,7 +369,7 @@ export component GameCard inherits Rectangle {
                     horizontal-stretch: 1;
                     alignment: center;
                     spacing: 3px;
-                    Text { text: root.game.name; font-size: root.couch ? 21px : Theme.body-size; font-weight: 650; color: Theme.text; overflow: elide; }
+                    Text { text: root.game.name; font-size: root.couch ? 21px : Theme.body-size; font-weight: 650; color: Theme.text; overflow: elide; opacity: root.reveal-title ? 0 : 1; }
                     if root.game.status == GameStatus.installed : Text { text: root.game.size-text; color: root.edge-glass ? Theme.text : Theme.muted; font-size: root.couch ? 15px : 12px; }
                     if root.game.status != GameStatus.installed : StatusBadge {
                         status: root.game.status;
@@ -376,7 +382,30 @@ export component GameCard inherits Rectangle {
                     primary: hit.has-hover || self.hovered || root.highlighted;
                     icon-color: self.primary ? #101218 : Theme.accent;
                     description: "Играть в " + root.game.name;
+                    tooltip-text: "Играть";
                     clicked => { root.launch(); }
+                }
+            }
+            if root.reveal-title : Rectangle {
+                // Replace the elided title inside the tile. Keep the star,
+                // status row and play button clear of the text.
+                x: 6px;
+                width: root.title-width + 12px;
+                height: min(visual.height - root.footer - 16px, expanded.preferred-height + 12px);
+                y: visual.height - root.footer + 36px - self.height;
+                background: Theme.panel;
+                border-radius: 7px;
+                clip: true;
+                expanded := Text {
+                    x: 6px; y: 6px;
+                    width: root.title-width;
+                    height: parent.height - 12px;
+                    text: root.game.name; color: Theme.text;
+                    font-size: root.couch ? 16px : Theme.body-size;
+                    font-weight: 650;
+                    wrap: word-wrap;
+                    overflow: elide;
+                    vertical-alignment: bottom;
                 }
             }
             if root.highlighted || root.hover-outline : Rectangle {
@@ -442,6 +471,7 @@ export component GameRow inherits Rectangle {
                 primary: hit.has-hover || self.hovered;
                 icon-color: self.primary ? #101218 : Theme.accent;
                 description: "Играть в " + root.game.name;
+                tooltip-text: "Играть";
                 clicked => { root.launch(); }
             }
         }

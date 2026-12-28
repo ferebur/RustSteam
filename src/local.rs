@@ -27,7 +27,7 @@ impl LocalGame {
         Ok(game)
     }
 
-    fn valid_path(&self) -> bool {
+    pub(crate) fn valid_path(&self) -> bool {
         let path = Path::new(&self.path);
         let bytes = self.path.as_bytes();
         self.path.len() <= 32767 * 4
@@ -78,6 +78,16 @@ impl LocalGame {
 }
 
 impl Profile {
+    /// Only a clean, fully installed Steam game can use its explicit override.
+    /// Unknown flags and all update states stay with the Steam client.
+    pub fn direct_target(&self, game: &InstalledGame) -> Option<&LocalGame> {
+        const FULLY_INSTALLED: u32 = 4;
+        if game.state_flags != FULLY_INSTALLED {
+            return None;
+        }
+        self.direct_games.get(&game.app_id)
+    }
+
     pub fn add_local(
         &mut self,
         game: LocalGame,
@@ -98,6 +108,7 @@ impl Profile {
             .step_by(STEP as usize)
             .find(|id| {
                 !self.local_games.contains_key(id)
+                    && !self.direct_games.contains_key(id)
                     && !installed.iter().any(|game| game.app_id == *id)
                     && !self.designs.contains_key(id)
                     && !self.notes.contains_key(id)

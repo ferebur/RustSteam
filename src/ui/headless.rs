@@ -342,6 +342,48 @@ fn card_hover_keeps_clicks_and_neighbours_stable(window: &MinimalSoftwareWindow)
         }
     });
 
+    // With motion off, the flat cover does not change on hover. Only a
+    // clipped title may expand into its own cover. Check entire patches, not
+    // a particular glyph or a frame at an exact animation timestamp.
+    let mut solid = SharedPixelBuffer::<Rgb8Pixel>::new(1, 1);
+    solid.make_mut_slice()[0] = Rgb8Pixel::new(53, 76, 96);
+    let cover = slint::Image::from_rgb8(solid);
+    let art = app.global::<Art>();
+    art.on_lookup(move |id| {
+        if id > 0 {
+            cover.clone()
+        } else {
+            Default::default()
+        }
+    });
+    art.set_generation(art.get_generation() + 1);
+    let mut names = demos.clone();
+    names[1].name = "Alpine Expedition — The Lost Mountain Trails Anniversary Edition".into();
+    app.set_game_entries(slint::ModelRc::new(slint::VecModel::from(names)));
+    app.set_card_hover_index(0);
+    let same = |a: &SharedPixelBuffer<Rgb8Pixel>, b: &SharedPixelBuffer<Rgb8Pixel>, x: usize| {
+        // At 1220×790 the cover ends at y=400. The footer below it
+        // intentionally changes color even when motion is disabled.
+        (370..396).all(|y| (x..x + 128).all(|i| pixel(a, i, y) == pixel(b, i, y)))
+    };
+    let off = hover_frame(window, 100., 50.);
+    let short = hover_frame(window, 330., 365.);
+    let long = hover_frame(window, 580., 365.);
+    let away = hover_frame(window, 100., 50.);
+    capture_hover(&short, "short-title");
+    capture_hover(&long, "long-title");
+    capture_hover(&away, "pointer-left");
+    assert!(same(&off, &short, 270), "short title duplicated");
+    assert!(!same(&off, &long, 510), "missing expanded title");
+    assert!(
+        same(&off, &long, 750),
+        "expanded title crossed card boundary"
+    );
+    assert!(same(&off, &away, 510), "expanded title stayed visible");
+    art.on_lookup(|_| Default::default());
+    art.set_generation(art.get_generation() + 1);
+    app.set_game_entries(slint::ModelRc::new(slint::VecModel::from(demos.clone())));
+
     for mode in 1..=3 {
         app.set_card_hover_index(mode);
         let idle = hover_frame(window, 100., 50.);
@@ -978,6 +1020,22 @@ fn library_clicks_keyboard_and_saved_profile() {
     draw(&window);
     assert!(app.get_designing());
     app.on_game_clicked(|_| panic!("Enter in the editor must not launch a game"));
+    let exe = std::env::current_exe()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    dialog::selected(&app, FileTarget::DirectExe, 2, exe.clone());
+    assert!(app.get_direct_exe().is_empty());
+    dialog::selected(&app, FileTarget::DirectExe, 1, exe.clone());
+    while app.get_direct_exe().is_empty() {
+        events.recv_timeout(Duration::from_secs(5)).unwrap()();
+    }
+    assert_eq!(app.get_direct_exe(), exe.as_str());
+    app.invoke_set_direct_exe(1, Default::default());
+    while !app.get_direct_exe().is_empty() {
+        events.recv_timeout(Duration::from_secs(5)).unwrap()();
+    }
     app.set_custom_title("Личная игра".into());
     dialog::selected(&app, FileTarget::Banner, 1, picture.into());
     dialog::selected(&app, FileTarget::Cover, 1, picture.into());
@@ -1063,16 +1121,24 @@ fn library_clicks_keyboard_and_saved_profile() {
     assert_eq!(restored.recent.row_count(), 0);
     draw(&window);
     app.invoke_nav_clicked(Section::Library);
-    // Keep the native chat rectangle in client pixels at high DPI. The
-    // headless harness doesn't wire the WebView, so this stays offline.
+    // Friends remains a native panel at high DPI. Tray navigation must
+    // dismiss it and reset the library filters without starting a game.
     window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.5 });
     window.set_size(PhysicalSize::new(1830, 1185));
     app.set_friends_open(true);
     draw(&window);
-    let bounds = app.get_chat_bounds();
-    assert_eq!((bounds.top, bounds.width, bounds.height), (96, 570, 1089));
+    assert!(app.get_friends_open());
+    capture_hover(&draw(&window), "native-friends");
     key(&window, Key::Escape);
     assert!(!app.get_friends_open());
+    app.set_friends_open(true);
+    app.invoke_tray_section(true);
+    assert!(!app.get_friends_open());
+    assert_eq!(app.get_active_section(), Section::Home);
+    app.set_search_text("old".into());
+    app.invoke_tray_section(false);
+    assert_eq!(app.get_active_section(), Section::Library);
+    assert!(app.get_search_text().is_empty());
     window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1. });
     window.set_size(PhysicalSize::new(1220, 790));
     if let Some(directory) = std::env::var_os("RUSTSTEAM_PREVIEW_DIR") {
@@ -1157,7 +1223,7 @@ fn exercise_navigation(app: &AppWindow, window: &MinimalSoftwareWindow) {
     draw(window);
 }
 
-// Exercise the real navigation path, without starting a manifest scan or WebView.
+// Exercise navigation without scanning a real library.
 fn exercise_home(app: &AppWindow, window: &MinimalSoftwareWindow, shared: &SharedLibrary) {
     let weak = app.as_weak();
     app.on_nav_clicked(move |section| select_section(&weak.unwrap(), section));

@@ -13,6 +13,7 @@ const STEAM_PATH_KEY: &str = "steam_path";
 const GAMES_PATH_KEY: &str = "games_path";
 const CARD_HOVER_KEY: &str = "card_hover";
 const LIQUID_GLASS_KEY: &str = "liquid_glass";
+const TRAY_KEY: &str = "close_to_tray";
 
 /// Card effects are opt-in and stored separately from the versioned profile.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +73,7 @@ pub struct Settings {
     pub games_path: Option<PathBuf>,
     pub card_hover: CardHover,
     pub liquid_glass: bool,
+    pub close_to_tray: bool,
 }
 
 impl Settings {
@@ -102,6 +104,7 @@ impl Settings {
                 GAMES_PATH_KEY => settings.games_path = path(),
                 CARD_HOVER_KEY => settings.card_hover = CardHover::parse(value),
                 LIQUID_GLASS_KEY => settings.liquid_glass = value == "true",
+                TRAY_KEY => settings.close_to_tray = value == "true",
                 _ => {}
             }
         }
@@ -127,9 +130,10 @@ impl Settings {
             .unwrap_or(Path::new(""))
             .display();
         let content = format!(
-            "# RustSteam settings, generated automatically.\n{STEAM_PATH_KEY}={steam_path}\n{GAMES_PATH_KEY}={games_path}\n{CARD_HOVER_KEY}={}\n{LIQUID_GLASS_KEY}={}\n",
+            "# RustSteam settings, generated automatically.\n{STEAM_PATH_KEY}={steam_path}\n{GAMES_PATH_KEY}={games_path}\n{CARD_HOVER_KEY}={}\n{LIQUID_GLASS_KEY}={}\n{TRAY_KEY}={}\n",
             self.card_hover.key(),
-            self.liquid_glass
+            self.liquid_glass,
+            self.close_to_tray
         );
         fs::write(path, content)
     }
@@ -194,6 +198,19 @@ mod tests {
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path).unwrap(), Settings::default());
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn tray_is_opt_in_and_independent_of_appearance() {
+        let path = temp_settings_path("close-to-tray");
+        fs::write(&path, "liquid_glass=true\n").unwrap();
+        let mut settings = Settings::load(&path).unwrap();
+        assert!(!settings.close_to_tray);
+        settings.close_to_tray = true;
+        settings.liquid_glass = false;
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).unwrap(), settings);
+        let _ = fs::remove_file(path);
     }
 
     #[test]

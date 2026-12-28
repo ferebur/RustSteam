@@ -15,6 +15,7 @@ mod dialog;
 mod headless;
 mod personal;
 mod storage;
+mod tray;
 
 use catalog::Catalog;
 use std::path::PathBuf;
@@ -73,12 +74,22 @@ pub fn run() -> Result<(), slint::PlatformError> {
     backend.select()?;
     let app = AppWindow::new()?;
     app.set_glass_blur_supported(gpu);
-    crate::chat::wire(&app);
     controller::wire(&app);
     dialog::wire(&app);
 
     let settings = Arc::new(Mutex::new(Settings::default()));
     let all_games = SharedLibrary::default();
+    let _tray = tray::wire(&app, &all_games);
+    {
+        let weak = app.as_weak();
+        let settings = Arc::clone(&settings);
+        app.on_tray_requested(move |enabled| {
+            let Some(app) = weak.upgrade() else { return };
+            if !app.get_settings_busy() {
+                sync_visual_settings(&app, &settings, VisualSetting::Tray(enabled));
+            }
+        });
+    }
     let writer = personal::wire(
         &app,
         &all_games,
@@ -222,7 +233,7 @@ fn wire_palette(app: &AppWindow, library: &SharedLibrary) {
         (Downloads, "Загрузки", "downloads обновления updates"),
         (Storage, "Хранилище", "storage диск место disk"),
         (Hidden, "Скрытые", "hidden"),
-        (Chat, "Друзья и чат", "friends chat сообщения"),
+        (Chat, "Друзья", "friends chat сообщения"),
         (Settings, "Настройки", "settings параметры оформление темы"),
     ];
     let shared = library.clone();
@@ -480,6 +491,7 @@ fn sync_settings(
                     app.set_settings_hint(message.into());
                     app.set_card_hover_index(next.card_hover.index());
                     app.set_liquid_glass(next.liquid_glass);
+                    app.set_tray_enabled(next.close_to_tray);
                     *lock_settings(&settings) = next;
                 }
                 Err(message) => app.set_settings_hint(message.into()),
@@ -505,6 +517,7 @@ fn sync_settings(
 enum VisualSetting {
     Hover(CardHover),
     Glass(bool),
+    Tray(bool),
     Reset,
 }
 
@@ -518,6 +531,7 @@ fn sync_visual_settings(app: &AppWindow, settings: &SharedSettings, change: Visu
     match change {
         VisualSetting::Hover(effect) => next.card_hover = effect,
         VisualSetting::Glass(enabled) => next.liquid_glass = enabled,
+        VisualSetting::Tray(enabled) => next.close_to_tray = enabled,
         VisualSetting::Reset => {
             next.card_hover = CardHover::None;
             next.liquid_glass = false;
@@ -532,10 +546,11 @@ fn sync_visual_settings(app: &AppWindow, settings: &SharedSettings, change: Visu
                 let saved = lock_settings(&state);
                 app.set_card_hover_index(saved.card_hover.index());
                 app.set_liquid_glass(saved.liquid_glass);
-                app.set_status_hint(format!("Не удалось сохранить оформление: {err}").into());
+                app.set_status_hint(format!("Не удалось сохранить настройки: {err}").into());
             } else {
                 app.set_card_hover_index(next.card_hover.index());
                 app.set_liquid_glass(next.liquid_glass);
+                app.set_tray_enabled(next.close_to_tray);
                 *lock_settings(&state) = next;
             }
         });
@@ -544,7 +559,7 @@ fn sync_visual_settings(app: &AppWindow, settings: &SharedSettings, change: Visu
         let saved = lock_settings(settings);
         app.set_card_hover_index(saved.card_hover.index());
         app.set_liquid_glass(saved.liquid_glass);
-        app.set_status_hint(format!("Не удалось сохранить оформление: {err}").into());
+        app.set_status_hint(format!("Не удалось сохранить настройки: {err}").into());
     }
 }
 
@@ -1055,6 +1070,28 @@ mod tests {
             state_flags,
             last_updated,
         }
+    }
+
+    #[test]
+    fn tray_shows_only_the_last_three_visible_games_in_time_order() {
+        let mut catalog = super::Catalog::default();
+        for id in 1..=6 {
+            let mut game = installed_game(4, 0);
+            game.app_id = id;
+            game.name = format!("Game & {id}");
+            game.last_played = (id != 6).then_some(u64::from(id));
+            catalog.games.push(game);
+        }
+        catalog.profile.hidden.insert(5);
+        catalog.streaks.insert(1, 30);
+        assert_eq!(
+            super::tray::recent(&catalog),
+            vec![
+                (4, "Game && 4".into()),
+                (3, "Game && 3".into()),
+                (2, "Game && 2".into())
+            ]
+        );
     }
 
     #[test]

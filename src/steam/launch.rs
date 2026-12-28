@@ -1,8 +1,5 @@
-//! Opening installed games, Steam downloads and validating chat navigation.
-//!
-//! Steam registers the `steam://run/<app_id>` URL scheme; handing that URL
-//! to the OS default handler is the only supported way to start a game from
-//! a third-party client.
+//! Dispatch Steam protocol requests through the registered Windows handler.
+//! User-selected standalone executables use the separate local launcher.
 
 use std::fmt;
 
@@ -53,24 +50,24 @@ where
 
 /// Launches a game through the handler registered for the `steam://` scheme.
 ///
-/// The request is fire-and-forget: it returns as soon as the OS accepted the
-/// URL, not when Steam finishes anything. If no handler is registered the
+/// The request is fire-and-forget: it returns after starting the Windows
+/// URL dispatcher, not when Steam finishes anything. If no handler is registered the
 /// error surfaces only later, from Steam's own dialog.
 #[cfg(windows)]
 pub fn launch(app_id: u32) -> Result<(), LaunchError> {
-    launch_with(app_id, open_url)
+    launch_with(app_id, open_steam_url)
 }
 
 /// Open the game's library page so the user can update without launching.
 #[cfg(windows)]
 pub fn open_game_details(app_id: u32) -> Result<(), LaunchError> {
-    open_url(&details_url(app_id)?).map_err(|err| LaunchError::Open(err.to_string()))
+    open_steam_url(&details_url(app_id)?).map_err(|err| LaunchError::Open(err.to_string()))
 }
 
 /// Open the download manager once. The user controls the queue in Steam.
 #[cfg(windows)]
 pub fn open_downloads() -> Result<(), LaunchError> {
-    open_downloads_with(open_url)
+    open_downloads_with(open_steam_url)
 }
 
 fn open_downloads_with(open: impl FnOnce(&str) -> std::io::Result<()>) -> Result<(), LaunchError> {
@@ -84,26 +81,43 @@ fn details_url(app_id: u32) -> Result<String, LaunchError> {
     Ok(format!("steam://nav/games/details/{app_id}"))
 }
 
-pub const CHAT_URL: &str = "https://steamcommunity.com/chat/";
-
-#[cfg(windows)]
-pub fn open_chat_page() -> std::io::Result<()> {
-    open_url(CHAT_URL)
-}
-
 /// Start RustSteam with the Friends panel open.
 pub const CHAT_MODE: &str = "--friends";
 
-/// Only accept official HTTPS origins, including Steam's sign-in redirects.
-pub fn chat_navigation_allowed(url: &str) -> bool {
-    [
-        "https://steamcommunity.com/",
-        "https://login.steampowered.com/",
-        "https://store.steampowered.com/",
-        "https://help.steampowered.com/",
-    ]
-    .iter()
-    .any(|origin| url.starts_with(origin))
+// Opening an existing key with KEY_SET_VALUE checks permissions without
+// writing anything. Never repair ACLs or request elevated execution here.
+#[cfg(any(windows, test))]
+fn dispatch_steam_url_with(
+    url: &str,
+    access: impl FnOnce() -> std::io::Result<()>,
+    open: impl FnOnce(&str) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    match access() {
+        Ok(()) => {}
+        // Steam may not have created its user key yet.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Запуск ограничен Windows. Откройте установленный RustSteam через Пуск, а не из папки разработки.",
+            ));
+        }
+        Err(err) => return Err(err),
+    }
+    open(url)
+}
+
+#[cfg(windows)]
+fn open_steam_url(url: &str) -> std::io::Result<()> {
+    dispatch_steam_url_with(
+        url,
+        || {
+            winreg::HKCU
+                .open_subkey_with_flags(r"Software\Valve\Steam", winreg::enums::KEY_SET_VALUE)
+                .map(drop)
+        },
+        open_url,
+    )
 }
 
 // Only fixed URLs and numeric app IDs may reach the shell.
@@ -122,6 +136,54 @@ fn open_url(url: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{launch, launch_with, run_url, LaunchError};
+
+    #[test]
+    fn denied_registry_access_never_hands_off_to_steam() {
+        let mut seen = Vec::new();
+        let url = "steam://run/361420";
+        let result = super::dispatch_steam_url_with(
+            url,
+            || Err(std::io::ErrorKind::PermissionDenied.into()),
+            |url| {
+                seen.push(url.to_owned());
+                Ok(())
+            },
+        );
+        assert!(
+            seen.is_empty(),
+            "restricted process dispatched a Steam request: {seen:?}"
+        );
+        let error = result.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn allowed_or_missing_registry_dispatches_once() {
+        for access in [Ok(()), Err(std::io::ErrorKind::NotFound.into())] {
+            let mut seen = Vec::new();
+            super::dispatch_steam_url_with(
+                "steam://run/361420",
+                || access,
+                |url| {
+                    seen.push(url.to_owned());
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(seen, ["steam://run/361420"]);
+        }
+    }
+
+    #[test]
+    fn allowed_registry_preserves_dispatcher_errors() {
+        let error = super::dispatch_steam_url_with(
+            "steam://open/downloads",
+            || Ok(()),
+            |_| Err(std::io::Error::other("handler failed")),
+        )
+        .unwrap_err();
+        assert_eq!(error.to_string(), "handler failed");
+    }
 
     #[test]
     fn bulk_update_only_navigates_to_downloads() {
@@ -145,23 +207,6 @@ mod tests {
             "steam://nav/games/details/440"
         );
         assert_eq!(super::details_url(0), Err(LaunchError::InvalidAppId(0)));
-    }
-
-    #[test]
-    fn chat_stays_on_steam_https_origins() {
-        assert!(super::chat_navigation_allowed(super::CHAT_URL));
-        assert!(super::chat_navigation_allowed(
-            "https://login.steampowered.com/jwt/"
-        ));
-        for url in [
-            "steam://open/friends",
-            "steam://run/440",
-            "http://steamcommunity.com/",
-            "https://steamcommunity.com.example.org/",
-            "https://steamcommunity.com@example.org/",
-        ] {
-            assert!(!super::chat_navigation_allowed(url));
-        }
     }
 
     #[test]

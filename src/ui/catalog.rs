@@ -4,6 +4,7 @@ use ruststeam::search::{matches_query, other_layout};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use ruststeam::local::LocalGame;
 use ruststeam::profile::Profile;
 use ruststeam::steam::manifest::InstalledGame;
 use ruststeam::steam::status::{game_status, GameStatus};
@@ -30,6 +31,15 @@ impl Catalog {
     pub fn replace_scan(&mut self, games: Vec<InstalledGame>) {
         self.games = games;
         self.original_titles.clear();
+        if !self.profile.direct_games.is_empty() {
+            for game in &mut self.games {
+                if let Some(exe) = self.profile.direct_games.get(&game.app_id) {
+                    if exe.last_played != 0 {
+                        game.last_played = game.last_played.max(Some(exe.last_played));
+                    }
+                }
+            }
+        }
         let installed: BTreeSet<_> = if self.profile.local_games.is_empty() {
             BTreeSet::new()
         } else {
@@ -46,17 +56,41 @@ impl Catalog {
         }
     }
 
-    pub fn local(&self, id: u32) -> Option<&ruststeam::local::LocalGame> {
+    pub fn local(&self, id: u32) -> Option<&LocalGame> {
         self.profile.local_games.get(&id).filter(|_| {
             self.game(id)
                 .is_some_and(|game| game.install_dir.is_empty() && game.state_flags == 0)
         })
     }
 
-    pub fn insert_local(
-        &mut self,
-        local: ruststeam::local::LocalGame,
-    ) -> Result<u32, &'static str> {
+    pub fn set_direct(&mut self, id: u32, exe: Option<LocalGame>) -> Result<(), &'static str> {
+        if !self.editable {
+            return Err("Профиль недоступен для записи.");
+        }
+        if id == 0 || self.game(id).is_none() || self.profile.local_games.contains_key(&id) {
+            return Err("Выберите установленную игру Steam.");
+        }
+        if let Some(mut exe) = exe {
+            if let Some(previous) = self.profile.direct_games.get(&id) {
+                exe.last_played = previous.last_played;
+            }
+            self.profile.direct_games.insert(id, exe);
+        } else {
+            self.profile.direct_games.remove(&id);
+        }
+        Ok(())
+    }
+
+    /// None delegates to Steam. A stale UI row must never trigger a launch.
+    pub fn launch_target(&self, id: u32) -> Result<Option<&LocalGame>, &'static str> {
+        let game = self.game(id).ok_or("Игра больше недоступна.")?;
+        if self.local_running.contains(&id) || self.running == Some(id) {
+            return Err("Игра уже запущена.");
+        }
+        Ok(self.local(id).or_else(|| self.profile.direct_target(game)))
+    }
+
+    pub fn insert_local(&mut self, local: LocalGame) -> Result<u32, &'static str> {
         let id = self.profile.add_local(local, &self.games)?;
         self.games.push(self.profile.local_games[&id].entry(id));
         self.apply_titles();
@@ -64,7 +98,12 @@ impl Catalog {
     }
 
     pub fn mark_launched(&mut self, id: u32, time: u64) {
-        if let Some(local) = self.profile.local_games.get_mut(&id) {
+        if let Some(local) = self
+            .profile
+            .local_games
+            .get_mut(&id)
+            .or_else(|| self.profile.direct_games.get_mut(&id))
+        {
             local.last_played = time;
             self.now = time;
             if let Some(game) = self.games.iter_mut().find(|game| game.app_id == id) {
@@ -251,6 +290,49 @@ mod tests {
 
     fn ids(games: Vec<&InstalledGame>) -> Vec<u32> {
         games.iter().map(|g| g.app_id).collect()
+    }
+
+    #[test]
+    fn explicit_direct_launch_is_scoped_to_one_installed_game_and_resettable() {
+        let mut c = catalog();
+        c.editable = true;
+        let exe = ruststeam::local::LocalGame {
+            path: r"D:\Games\One.exe".into(),
+            last_played: 0,
+        };
+        assert_eq!(c.launch_target(1), Ok(None));
+        assert!(c.set_direct(99, Some(exe.clone())).is_err());
+        c.set_direct(1, Some(exe.clone())).unwrap();
+        assert_eq!(c.launch_target(1), Ok(Some(&exe)));
+        assert_eq!(c.launch_target(2), Ok(None));
+        assert!(c.local(1).is_none());
+        c.mark_launched(1, 200);
+        assert!(c.launch_target(1).is_err());
+        c.mark_local_finished(1, 300);
+        let steam = catalog().games;
+        c.replace_scan(steam.clone());
+        assert_eq!(c.game(1).unwrap().last_played, Some(200));
+        assert_eq!(c.games.len(), steam.len());
+        c.set_direct(1, None).unwrap();
+        assert_eq!(c.launch_target(1), Ok(None));
+        assert!(c.profile.direct_games.is_empty());
+    }
+
+    #[test]
+    fn pending_updates_and_unknown_states_require_steam_even_with_a_selected_exe() {
+        let mut c = catalog();
+        c.editable = true;
+        let exe = ruststeam::local::LocalGame {
+            path: r"D:\Games\One.exe".into(),
+            last_played: 0,
+        };
+        c.set_direct(1, Some(exe)).unwrap();
+        for state in [0, 6, 4 | 256, 4 | 512, 4 | 1024, u32::MAX] {
+            c.games[0].state_flags = state;
+            assert_eq!(c.launch_target(1), Ok(None));
+        }
+        c.replace_scan(Vec::new());
+        assert!(c.launch_target(1).is_err());
     }
 
     #[test]

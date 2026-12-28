@@ -107,6 +107,7 @@ export component Action inherits Rectangle {
     in property <bool> material-blur: true;
     in property <bool> square;
     in property <string> description: root.label;
+    in property <string> tooltip-text: root.description;
     in property <color> icon-color: root.ink;
     out property <bool> hovered: touch.has-hover;
     out property <bool> keyboard-focused: keys.has-focus;
@@ -154,7 +155,7 @@ export component Action inherits Rectangle {
     accessible-role: button;
     accessible-enabled: root.enabled;
     accessible-label: root.description;
-    Tooltip { text: @markdown("\{root.square ? root.description : ""}"); }
+    Tooltip { text: @markdown("\{root.square ? root.tooltip-text : ""}"); }
     accessible-action-default => { if root.enabled { root.clicked(); } }
 
     if root.material-active : GlassRim {

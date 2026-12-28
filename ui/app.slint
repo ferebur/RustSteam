@@ -1,5 +1,5 @@
 import { LineEdit, ListView, ScrollView } from "std-widgets.slint";
-import { Action, EmptyState, GlassRim, GlassSurface, Hint, Theme, NavItem } from "controls.slint";
+import { Action, EmptyState, GlassRim, GlassSurface, Hint, Theme, NavItem, Toggle } from "controls.slint";
 import { Cover, Art, GameEntry, GameStatus } from "games.slint";
 import { LibraryPage, Scope, Filter } from "library.slint";
 import { Appearance, Collection, CollectionDialog, GameDetails, Edit, FileTarget } from "personal.slint";
@@ -16,7 +16,6 @@ export enum PathSetting { steam, games }
 export enum PadAction { up, down, left, right, confirm, back, next-view }
 
 // Physical pixels in the main window's client area.
-export struct ChatBounds { left: int, top: int, width: int, height: int }
 
 // Steam owns the queue. An active page can rescan a known download job.
 component DownloadRow inherits Rectangle {
@@ -171,6 +170,11 @@ export component AppWindow inherits Window {
     private property <bool> pad-session;
     private property <bool> navigating: root.couch || root.pad-session;
     in property <bool> window-focused;
+    in property <bool> in-tray;
+    in property <bool> tray-enabled;
+    callback tray-requested(bool);
+    callback tray-changed(bool);
+    changed tray-enabled => { root.tray-changed(root.tray-enabled); }
     pure callback visible-streak([GameEntry], int, int) -> bool;
     in property <bool> steam-game-running;
     in-out property <int> launch-checks;
@@ -211,7 +215,7 @@ export component AppWindow inherits Window {
     in property <int> active-downloads;
     Timer {
         interval: 10s;
-        running: root.downloads && !root.minimized && !root.busy && !root.friends-open
+        running: root.downloads && !root.in-tray && !root.minimized && !root.busy && !root.friends-open
             && root.active-downloads > 0;
         triggered => { root.downloads-refresh-requested(); }
     }
@@ -252,7 +256,8 @@ export component AppWindow inherits Window {
     in-out property <string> collection-error;
     private property <Edit> collection-action: Edit.create;
 
-    in property <string> friends-hint: "Открываем чат Steam…";
+    in property <string> direct-exe;
+    callback set-direct-exe(int, string);
     in property <string> profile-location;
     in property <string> executable-location;
     in-out property <string> custom-title;
@@ -269,17 +274,8 @@ export component AppWindow inherits Window {
     in property <image> brand-image;
     in property <string> brand-name;
     in property <string> brand-icon;
-    callback browser-chat;
     in-out property <bool> friends-open;
     private property <bool> friends-expanded;
-    out property <ChatBounds> chat-bounds: {
-        left: round(drawer.x / 1phx),
-        top: round(toolbar.height / 1phx),
-        width: round(root.width / 1phx) - round((root.width - drawer.width) / 1phx),
-        height: round(root.height / 1phx) - round(toolbar.height / 1phx),
-    };
-    callback chat-requested;
-    callback chat-resized;
     callback nav-clicked(Section);
     callback rebuild;
     callback edit(Edit, int, string);
@@ -306,9 +302,7 @@ export component AppWindow inherits Window {
     changed friends-open => {
         if root.friends-open { drawer-keys.focus(); }
         else { shortcuts.focus(); }
-        root.chat-requested();
     }
-    changed chat-bounds => { if root.friends-open { root.chat-resized(); } }
     changed minimized => {
         if !root.minimized && root.active-section != Section.settings { root.nav-clicked(root.active-section); }
     }
@@ -332,6 +326,15 @@ export component AppWindow inherits Window {
         root.featured-index = 0;
         if !root.library { root.nav-clicked(Section.library); }
         root.rebuild();
+    }
+    public function tray-section(home: bool) {
+        root.friends-open = false;
+        root.collection-editor = false;
+        root.details-open = false;
+        if root.palette-open { root.close-palette(); }
+        if home { root.nav-clicked(Section.home); }
+        else { root.browse(Scope.all, ""); }
+        shortcuts.focus();
     }
     public function show-added-game(id: int) {
         root.browse(Scope.all, "");
@@ -870,7 +873,6 @@ export component AppWindow inherits Window {
                         available: root.editable && !root.theme-busy && !root.art-busy && !root.file-busy;
                         hover-available: !root.settings-busy;
                         hover-chosen(index) => { root.card-hover-requested(index); }
-                        glass-chosen(enabled) => { root.liquid-glass-requested(enabled); }
                         message: root.theme-message;
                         theme-location: root.theme-location;
                         transfer(exporting) => {
@@ -935,7 +937,14 @@ export component AppWindow inherits Window {
                         background: Theme.panel; border-radius: 14px;
                         VerticalLayout {
                             padding: 20px; spacing: 8px;
-                            Text { text: "Локальные данные"; color: Theme.text; font-size: 17px; font-weight: 600; }
+                            Text { text: "Приложение и данные"; color: Theme.text; font-size: 17px; font-weight: 600; }
+                            Toggle {
+                                label: "При закрытии сворачивать в трей";
+                                checked: root.tray-enabled;
+                                enabled: !root.settings-busy;
+                                toggled => { if !root.settings-busy { root.tray-requested(!root.tray-enabled); } }
+                            }
+                            Hint { text: "Щелчок по значку вернёт окно. Правой кнопкой откройте меню игр или выберите «Выйти»."; }
                             Hint { text: "Приложение · " + root.executable-location; wrap: char-wrap; }
                             Hint { text: "Профиль · " + root.profile-location; wrap: char-wrap; }
                             Hint { text: "Избранное, коллекции и заметки доступны во всех копиях RustSteam, которые открывают этот профиль."; }
@@ -961,6 +970,30 @@ export component AppWindow inherits Window {
                         apply(txt) => { root.path-requested(PathSetting.games, txt, false); }
                         reset => { root.path-requested(PathSetting.games, "", true); }
                     }
+                    Rectangle {
+                        background: Theme.panel; border-radius: 14px;
+                        VerticalLayout {
+                            padding: 20px; spacing: 8px;
+                            Text { text: "Экспериментальные функции"; color: Theme.text; font-size: 17px; font-weight: 600; }
+                            Toggle {
+                                label: "Жидкое стекло (Liquid Glass)";
+                                checked: Theme.liquid-glass;
+                                enabled: !root.settings-busy;
+                                toggled => {
+                                    if !root.settings-busy {
+                                        Theme.liquid-glass = !Theme.liquid-glass;
+                                        root.liquid-glass-requested(Theme.liquid-glass);
+                                    }
+                                }
+                            }
+                            Hint { text: "Эффект может работать нестабильно и увеличивать расход памяти и нагрузку на систему."; }
+                            if Theme.liquid-glass : Hint {
+                                text: !Theme.transparency-allowed ? "Прозрачность отключена в Windows."
+                                    : Theme.glass-blur-supported ? "GPU · размытие фона и светлая кромка."
+                                    : "Программная отрисовка · полупрозрачные панели без размытия.";
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -984,6 +1017,8 @@ export component AppWindow inherits Window {
                 width: min(660px, root.width - 48px);
                 height: min(626px, root.height - 32px);
                 game: root.selected-game;
+                direct-exe: root.direct-exe;
+                use-steam => { root.set-direct-exe(root.selected-game.app-id, ""); }
                 gamepad: root.library && root.navigating;
                 collections: root.collections;
                 editable: root.editable;
@@ -1083,13 +1118,12 @@ export component AppWindow inherits Window {
                     spacing: 8px;
                     cross-axis-alignment: center;
                     Text {
-                        text: "Чат";
+                        text: "Друзья";
                         color: Theme.text;
                         font-weight: 700;
                         font-size: 20px;
                         horizontal-stretch: 1;
                     }
-                    Action { label: "В браузере"; clicked => { root.browser-chat(); } }
                     Action {
                         label: root.friends_expanded ? "Свернуть" : "Развернуть";
                         enabled: root.friends_open;
@@ -1105,7 +1139,7 @@ export component AppWindow inherits Window {
                     y: toolbar.height;
                     height: parent.height - self.y;
                     icon: @image-url("icons/friends.svg");
-                    message: root.friends_hint;
+                    message: "Список друзей недоступен. Вход в клиент Steam не даёт RustSteam доступа к друзьям и переписке. Для списка требуется доступ к Steamworks API.";
                 }
             }
         }

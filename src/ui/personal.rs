@@ -21,7 +21,8 @@ enum WriteRequest {
     Changed,
     Flush(&'static str),
     AddLocal(String),
-    LaunchLocal(u32),
+    SetDirect(u32, String),
+    Launch(u32),
     Check(AppearanceChange, Vec<(&'static str, String)>),
     Finish,
 }
@@ -47,27 +48,34 @@ pub(super) fn now() -> u64 {
         .as_secs()
 }
 
-// Record success before the writer can receive Finish. Only the wait thread
-// retains the child handle; closing RustSteam never stops the game.
-fn launch_local(
+// Resolve the target on the writer, in order with EXE changes. Only the wait
+// thread retains the child handle; closing RustSteam never stops the game.
+fn launch_game(
     shared: &SharedLibrary,
     ui: &slint::Weak<AppWindow>,
     id: u32,
+    dirty: &mut bool,
 ) -> Result<(), String> {
-    let local = {
-        let catalog = lock_games(shared);
-        if catalog.local_running.contains(&id) {
-            return Err("Игра уже запущена.".into());
-        }
-        catalog
-            .local(id)
-            .cloned()
-            .ok_or("Игра больше недоступна.")?
+    let target = lock_games(shared).launch_target(id)?.cloned();
+    let Some(local) = target else {
+        ruststeam::steam::launch::launch(id).map_err(|e| e.to_string())?;
+        let _ = ui.upgrade_in_event_loop(|app| {
+            app.set_launch_checks(15);
+            app.set_status_hint("Запрос на запуск передан Windows.".into());
+        });
+        return Ok(());
     };
-    let mut child = local
-        .launch()
-        .map_err(|err| format!("Не удалось запустить игру: {err}"))?;
+    let mut child = local.launch().map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            if lock_games(shared).local(id).is_some() {
+                return "EXE недоступен. Проверьте путь к локальной игре.".to_owned();
+            }
+            return "EXE недоступен. В редакторе выберите другой файл или верните запуск через Steam.".to_owned();
+        }
+        format!("Не удалось запустить игру: {err}")
+    })?;
     lock_games(shared).mark_launched(id, now());
+    *dirty = true;
     let ui_end = ui.clone();
     let weak = std::sync::Arc::downgrade(shared);
     let monitor = std::thread::Builder::new()
@@ -154,12 +162,29 @@ pub(super) fn wire(
                         });
                         continue;
                     }
-                    Some(WriteRequest::LaunchLocal(id)) => {
-                        match launch_local(&source, &weak, id) {
-                            Ok(()) => dirty = true,
-                            Err(err) => {
-                                let _ = weak.upgrade_in_event_loop(move |app| app.set_status_hint(err.into()));
+                    Some(WriteRequest::SetDirect(id, path)) => {
+                        let result = (!path.is_empty()).then(|| LocalGame::from_file(path))
+                            .transpose()
+                            .and_then(|exe| lock_games(&source).set_direct(id, exe));
+                        let shared = source.clone();
+                        let _ = weak.upgrade_in_event_loop(move |app| {
+                            if app.get_selected_game().app_id as u32 == id {
+                                show_direct(&app, &lock_games(&shared), id);
                             }
+                            if let Err(message) = result {
+                                app.set_status_hint(message.into());
+                            }
+                        });
+                        if result.is_err() {
+                            continue;
+                        }
+                        confirmation = Some("Способ запуска сохранён для этой игры.");
+                        false
+                    }
+                    Some(WriteRequest::Launch(id)) => {
+                        if let Err(err) = launch_game(&source, &weak, id, &mut dirty) {
+                            ruststeam::log::log_error(&err);
+                            let _ = weak.upgrade_in_event_loop(move |app| app.set_status_hint(err.into()));
                         }
                         continue;
                     }
@@ -250,21 +275,30 @@ pub(super) fn wire(
 
     let queue = send.clone();
     let weak = app.as_weak();
-    let shared = library.clone();
-    app.on_game_clicked(move |id| {
+    app.on_set_direct_exe(move |id, path| {
         let Some(app) = weak.upgrade() else { return };
-        let id = id as u32;
-        if lock_games(&shared).local(id).is_some() {
-            if queue.send(WriteRequest::LaunchLocal(id)).is_err() {
-                app.set_status_hint("Не удалось передать запрос на запуск.".into());
-            }
+        if !app.get_editable()
+            || !app.get_details_open()
+            || app.get_selected_game().app_id != id
+            || !app.get_selected_game().local_path.is_empty()
+        {
             return;
         }
-        app.set_launch_checks(15);
-        super::dispatch(&app, move || {
-            ruststeam::steam::launch::launch(id).map_err(|e| e.to_string())?;
-            Ok("Запрос на запуск передан в Steam.")
-        });
+        if queue
+            .send(WriteRequest::SetDirect(id as u32, path.to_string()))
+            .is_err()
+        {
+            app.set_profile_error("Не удалось изменить способ запуска.".into());
+        }
+    });
+
+    let queue = send.clone();
+    let weak = app.as_weak();
+    app.on_game_clicked(move |id| {
+        let Some(app) = weak.upgrade() else { return };
+        if queue.send(WriteRequest::Launch(id as u32)).is_err() {
+            app.set_status_hint("Не удалось передать запрос на запуск.".into());
+        }
     });
 
     let weak = app.as_weak();
@@ -306,6 +340,7 @@ pub(super) fn wire(
             }
         }
         app.set_selected_game(entry(&catalog, game));
+        show_direct(&app, &catalog, game.app_id);
         show_design(&app, &catalog.profile, game.app_id);
         app.set_note_text(
             catalog
@@ -534,6 +569,16 @@ pub(super) fn show_location(app: &AppWindow, path: &std::path::Path) {
     app.set_theme_location(path_text(Some(&path.with_file_name("theme.txt"))));
 }
 
+fn show_direct(app: &AppWindow, catalog: &Catalog, id: u32) {
+    let path = catalog
+        .profile
+        .direct_games
+        .get(&id)
+        .map(|exe| exe.path.as_str())
+        .unwrap_or_default();
+    app.set_direct_exe(path.into());
+}
+
 fn show_design(app: &AppWindow, profile: &Profile, id: u32) {
     let design = profile.designs.get(&id).cloned().unwrap_or_default();
     app.set_custom_title(design.title.into());
@@ -710,12 +755,11 @@ fn entry(catalog: &Catalog, game: &InstalledGame) -> GameEntry {
     let mut entry = to_game_entry(game, catalog.running, catalog.now);
     if let Some(local) = catalog.local(game.app_id) {
         entry.local_path = local.path.as_str().into();
-        entry.status = if catalog.local_running.contains(&game.app_id) {
-            super::GameStatus::Running
-        } else {
-            super::GameStatus::Installed
-        };
+        entry.status = super::GameStatus::Installed;
         entry.size_text = "Вне Steam".into();
+    }
+    if catalog.local_running.contains(&game.app_id) {
+        entry.status = super::GameStatus::Running;
     }
     entry.streak = catalog
         .streaks

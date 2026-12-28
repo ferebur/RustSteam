@@ -56,6 +56,7 @@ pub(super) fn selected(app: &AppWindow, target: FileTarget, id: i32, file: Strin
         _ if !app.get_details_open()
             || !app.get_designing()
             || app.get_selected_game().app_id != id => {}
+        FileTarget::DirectExe => app.invoke_set_direct_exe(id, file.into()),
         FileTarget::Cover => app.set_custom_cover(file.into()),
         FileTarget::Banner => app.set_custom_banner(file.into()),
         FileTarget::Avatar => app.set_custom_avatar(file.into()),
@@ -63,13 +64,13 @@ pub(super) fn selected(app: &AppWindow, target: FileTarget, id: i32, file: Strin
     }
 }
 
-mod native {
+pub(super) mod native {
     use super::*;
     use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use slint::winit_030::WinitWindowAccessor;
     use std::os::windows::ffi::OsStrExt;
 
-    pub(super) fn owner(app: &AppWindow) -> Option<isize> {
+    pub(in crate::ui) fn owner(app: &AppWindow) -> Option<isize> {
         app.window()
             .with_winit_window(|window| match window.window_handle().ok()?.as_raw() {
                 RawWindowHandle::Win32(handle) => Some(handle.hwnd.get()),
@@ -120,6 +121,10 @@ mod native {
     ) -> Result<Option<String>, String> {
         let (title, filter) = match target {
             FileTarget::Executable => ("Добавить игру вне Steam", "Приложения (*.exe)\0*.exe\0\0"),
+            FileTarget::DirectExe => (
+                "Выберите EXE игры с автономным запуском",
+                "Приложения (*.exe)\0*.exe\0\0",
+            ),
             FileTarget::Theme => ("Импорт темы RustSteam", "Тема RustSteam (*.txt)\0*.txt\0\0"),
             _ => (
                 "Выберите изображение",

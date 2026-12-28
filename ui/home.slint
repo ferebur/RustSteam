@@ -219,8 +219,8 @@ export component HomePage inherits Rectangle {
                 if block == HomeKind.friends : Panel {
                     kind: block;
                     title: root.title(self.kind);
-                    subtitle: "Список друзей и переписка в Steam";
-                    button: "Открыть чат";
+                    subtitle: "Доступ к списку друзей Steam";
+                    button: "Открыть раздел";
                     clicked => { root.chat(); }
                 }
                 if block == HomeKind.notes : Panel {

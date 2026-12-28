@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const HEADER: &str = "RustSteam/1";
+const DIRECT_HEADER: &str = "RustSteamDirect/1";
 const MAX_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_NAME: usize = 48;
 
@@ -235,6 +236,8 @@ pub struct Profile {
     pub notes: BTreeMap<u32, String>,
     pub designs: BTreeMap<u32, Design>,
     pub local_games: BTreeMap<u32, LocalGame>,
+    /// Opt-in EXEs for existing Steam entries, never extra library rows.
+    pub direct_games: BTreeMap<u32, LocalGame>,
     pub wallpaper: String,
     pub brand: String,
     pub brand_icon: String,
@@ -257,6 +260,7 @@ impl Default for Profile {
             notes: BTreeMap::new(),
             designs: BTreeMap::new(),
             local_games: BTreeMap::new(),
+            direct_games: BTreeMap::new(),
             wallpaper: String::new(),
             brand: String::new(),
             brand_icon: String::new(),
@@ -308,19 +312,18 @@ impl Profile {
 
     /// Only a missing profile means first use. Propagate read and format errors.
     pub fn load(path: &Path) -> io::Result<Self> {
-        let file = match File::open(path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(error) => return Err(error),
+        let Some(data) = read_text(path)? else {
+            return Ok(Self::default());
         };
-        let mut data = String::new();
-        file.take(MAX_BYTES + 1).read_to_string(&mut data)?;
-        check_size(data.len() as u64)?;
-        Self::parse(&data)
+        let mut profile = Self::parse(&data)?;
+        if let Some(data) = read_text(&path.with_added_extension("direct"))? {
+            profile.direct_games = parse_direct(&data)?;
+            profile.validate()?;
+        }
+        Ok(profile)
     }
 
-    /// Write to a new sibling, then replace the previous file in one rename.
-    /// A failed write or rename leaves the last saved version in place.
+    /// Each file is replaced atomically. Older clients only read profile.txt.
     pub fn save(&self, path: &Path) -> io::Result<()> {
         self.save_to(path, false)
     }
@@ -331,6 +334,42 @@ impl Profile {
 
     fn save_to(&self, path: &Path, create_only: bool) -> io::Result<()> {
         self.validate()?;
+        // Never change the strict RustSteam/1 format or silently overwrite an
+        // unknown companion file. Most saves do not change the launch paths.
+        let sidecar = path.with_added_extension("direct");
+        let previous = read_text(&sidecar)?
+            .as_deref()
+            .map(parse_direct)
+            .transpose()?;
+        if previous.is_some() && (create_only || !path.try_exists()?) {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        Self::write_atomic(path, create_only, |file| self.write_file(file))?;
+        let new_file = previous.is_none();
+        if previous.unwrap_or_default() == self.direct_games {
+            return Ok(());
+        }
+        if self.direct_games.is_empty() {
+            return fs::remove_file(sidecar);
+        }
+        Self::write_atomic(&sidecar, new_file, |file| {
+            let mut out = BufWriter::new(file);
+            writeln!(out, "{DIRECT_HEADER}")?;
+            for (id, game) in &self.direct_games {
+                writeln!(out, "{id}\t{}\t{}", game.last_played, game.path)?;
+            }
+            writeln!(out, "end")?;
+            out.flush()?;
+            check_size(out.get_ref().metadata()?.len())?;
+            out.get_ref().sync_all()
+        })
+    }
+
+    fn write_atomic(
+        path: &Path,
+        create_only: bool,
+        write: impl FnOnce(File) -> io::Result<()>,
+    ) -> io::Result<()> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -344,7 +383,7 @@ impl Profile {
                 Err(error) => return Err(error),
             }
         };
-        let result = self.write_file(file).and_then(|()| {
+        let result = write(file).and_then(|()| {
             if create_only {
                 // Publish only a complete profile, without clobbering a
                 // recovery copy another instance created after startup.
@@ -442,13 +481,7 @@ impl Profile {
             let (kind, rest) = line.split_once('\t').ok_or_else(invalid)?;
             match kind {
                 "local" => {
-                    let (id, data) = rest.split_once('\t').ok_or_else(invalid)?;
-                    let (time, path) = data.split_once('\t').ok_or_else(invalid)?;
-                    let id = id.parse().map_err(|_| invalid())?;
-                    let game = LocalGame {
-                        path: path.to_owned(),
-                        last_played: time.parse().map_err(|_| invalid())?,
-                    };
+                    let (id, game) = parse_exe(rest)?;
                     if profile.local_games.insert(id, game).is_some() {
                         return Err(invalid());
                     }
@@ -521,6 +554,9 @@ impl Profile {
                 .local_games
                 .iter()
                 .any(|(&id, game)| !game.valid_record(id))
+            || self.direct_games.iter().any(|(&id, game)| {
+                id == 0 || self.local_games.contains_key(&id) || !game.valid_path()
+            })
             || self.designs.contains_key(&0)
             || self
                 .designs
@@ -551,6 +587,43 @@ impl Profile {
         }
         Ok(())
     }
+}
+
+fn read_text(path: &Path) -> io::Result<Option<String>> {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut data = String::new();
+    file.take(MAX_BYTES + 1).read_to_string(&mut data)?;
+    check_size(data.len() as u64)?;
+    Ok(Some(data))
+}
+
+fn parse_exe(data: &str) -> io::Result<(u32, LocalGame)> {
+    let (id, data) = data.split_once('\t').ok_or_else(invalid)?;
+    let (time, path) = data.split_once('\t').ok_or_else(invalid)?;
+    let game = LocalGame {
+        path: path.to_owned(),
+        last_played: time.parse().map_err(|_| invalid())?,
+    };
+    Ok((id.parse().map_err(|_| invalid())?, game))
+}
+
+fn parse_direct(data: &str) -> io::Result<BTreeMap<u32, LocalGame>> {
+    let mut lines = data.lines();
+    if lines.next() != Some(DIRECT_HEADER) || lines.next_back() != Some("end") {
+        return Err(invalid());
+    }
+    let mut games = BTreeMap::new();
+    for line in lines {
+        let (id, game) = parse_exe(line)?;
+        if id == 0 || !game.valid_path() || games.insert(id, game).is_some() {
+            return Err(invalid());
+        }
+    }
+    Ok(games)
 }
 
 fn validate_name(name: &str) -> Result<(), String> {
@@ -684,6 +757,88 @@ mod tests {
         assert!(local.launch().is_err());
         assert_eq!(local.entry(id).last_played, Some(1234));
         assert_eq!(p, loaded);
+    }
+
+    #[test]
+    fn direct_exe_survives_restart_without_creating_a_second_game() {
+        let fixture = Fixture::new();
+        let exe = fixture.0.join("Игра & friends.exe");
+        fs::write(&exe, []).unwrap();
+        let mut profile = Profile::default();
+        let target = LocalGame::from_file(exe.to_str().unwrap().to_owned()).unwrap();
+        profile.direct_games.insert(42, target);
+        profile.save(&fixture.path()).unwrap();
+        fs::remove_file(&exe).unwrap();
+        let loaded = Profile::load(&fixture.path()).unwrap();
+        assert_eq!(loaded, profile);
+        assert!(loaded.local_games.is_empty());
+        assert_eq!(
+            loaded.direct_games[&42].launch().unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+    }
+
+    #[test]
+    fn direct_exe_keeps_legacy_profile_bytes_and_survives_an_older_client_save() {
+        let fixture = Fixture::new();
+        let path = fixture.path();
+        let mut profile = Profile::default();
+        profile.set_note(42, "Legacy note");
+        profile.save(&path).unwrap();
+        let legacy = fs::read_to_string(&path).unwrap();
+        profile.direct_games.insert(
+            42,
+            LocalGame {
+                path: r"D:\Games\One.exe".into(),
+                last_played: 10,
+            },
+        );
+        profile.save(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), legacy);
+        let mut old = Profile::parse(&legacy).unwrap();
+        assert!(old.direct_games.is_empty());
+        old.favorites.insert(42);
+        Profile::write_atomic(&path, false, |file| old.write_file(file)).unwrap();
+        let mut loaded = Profile::load(&path).unwrap();
+        assert_eq!(loaded.direct_games, profile.direct_games);
+        assert!(loaded.favorites.contains(&42));
+        loaded.direct_games.clear();
+        loaded.save(&path).unwrap();
+        assert!(!path.with_added_extension("direct").exists());
+        assert_eq!(Profile::load(&path).unwrap(), old);
+    }
+
+    #[test]
+    fn direct_exe_rejects_ambiguous_ids_and_unsafe_profile_records() {
+        let parse = |rows: &str| parse_direct(&format!("{DIRECT_HEADER}\n{rows}end\n"));
+        let valid = "42\t0\tD:\\Game.exe\n";
+        assert!(parse(valid).is_ok());
+        for bad in [
+            valid.repeat(2),
+            valid.replace("42", "0"),
+            valid.replace("D:\\Game.exe", "game.exe"),
+            valid.replace("Game.exe", "Game.cmd"),
+            valid.replace("Game.exe", "Game.exe -launch"),
+            valid.replace("Game.exe", "Game.exe\tmore.exe"),
+        ] {
+            assert!(parse(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn damaged_direct_file_is_never_replaced_or_applied() {
+        let fixture = Fixture::new();
+        let path = fixture.path();
+        let sidecar = path.with_added_extension("direct");
+        let mut profile = Profile::default();
+        profile.save(&path).unwrap();
+        let original = fs::read(&path).unwrap();
+        fs::write(&sidecar, b"unknown").unwrap();
+        assert!(Profile::load(&path).is_err());
+        profile.favorites.insert(1);
+        assert!(profile.save(&path).is_err());
+        assert_eq!(fs::read(&path).unwrap(), original);
+        assert_eq!(fs::read(&sidecar).unwrap(), b"unknown");
     }
 
     #[test]
