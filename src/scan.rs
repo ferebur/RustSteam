@@ -145,6 +145,21 @@ fn excluded_dir(name: &str) -> bool {
         )
 }
 
+// A previous NTFS benchmark left paired .exe/.pck placeholders on disk.
+// Recognize the harness, not "Fixture", ".pck", "target" or an EXE size.
+// Check only direct children of the already validated directory/ancestors.
+fn scan_benchmark(dir: &Path) -> bool {
+    if !dir.ends_with("target/qa/scan-proof") {
+        return false;
+    }
+    let Some(project) = dir.ancestors().nth(3) else {
+        return false;
+    };
+    [dir.join("proof.rs"), project.join("Cargo.toml")]
+        .iter()
+        .all(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_file() && !redirected(&m)))
+}
+
 fn likely_executable(stem: &str) -> bool {
     !stem.is_empty()
         && ![
@@ -428,6 +443,7 @@ impl<F: FnMut(Progress)> Search<'_, F> {
 
         let mut bytes = 0u64;
         let mut children = Vec::new();
+        let benchmark = scan_benchmark(dir);
         let mut markers = Markers::default();
         let mut executables = Vec::new();
         for entry in entries {
@@ -450,7 +466,9 @@ impl<F: FnMut(Progress)> Search<'_, F> {
             let lower = name.to_lowercase();
             markers.observe(&lower, info.is_dir());
             if info.is_dir() {
-                if !excluded_dir(&lower) {
+                if benchmark && matches!(lower.as_str(), "synthetic" | "outside") {
+                    self.report.progress.skipped += 1;
+                } else if !excluded_dir(&lower) {
                     children.push(entry.path());
                 }
             } else if info.is_file() && info.len() > 0 {
@@ -636,6 +654,43 @@ mod tests {
         fs::write(f.0.join("Empty/Empty.exe"), []).unwrap();
         assert_eq!(f.scan(&[]).games.len(), 1);
         assert!(f.scan(&[f.0.join("library/FOG.EXE")]).games.is_empty());
+    }
+
+    #[test]
+    fn ignore_our_disk_benchmark_without_blacklisting_godot_games() {
+        let f = Fixture::new("benchmark");
+        f.add(&[
+            "repo/Cargo.toml",
+            "repo/src/scan.rs",
+            "repo/ui/storage.slint",
+            "Other/Cargo.toml",
+            "repo/target/qa/scan-proof/proof.rs",
+            "repo/target/qa/scan-proof/outside/External.exe",
+            "repo/target/qa/scan-proof/outside/External.pck",
+            "repo/target/qa/scan-proof/Playable/Playable.exe",
+            "repo/target/qa/scan-proof/Playable/Playable.pck",
+            "Games/Fixture000/Fixture000.exe",
+            "Games/Fixture000/Fixture000.pck",
+            "Other/target/qa/scan-proof/outside/External.exe",
+            "Other/target/qa/scan-proof/outside/External.pck",
+            "Other/target/qa/scan-proof/synthetic/Normal.exe",
+            "Other/target/qa/scan-proof/synthetic/Normal.pck",
+        ]);
+        for i in 0..240 {
+            let stem = format!("repo/target/qa/scan-proof/synthetic/Fixture{i:03}/Fixture{i:03}");
+            f.add(&[&format!("{stem}.exe"), &format!("{stem}.pck")]);
+        }
+        let report = f.scan(&[]);
+        let titles: Vec<_> = report.games.iter().map(|g| g.title.as_str()).collect();
+        assert_eq!(report.progress.matches, 4);
+        assert_eq!(titles, ["External", "Fixture000", "Normal", "Playable"]);
+        assert!(report.games.iter().all(|g| g.evidence == "Godot"));
+        assert!(report.games[0].path.starts_with(f.0.join("Other")));
+        assert!(report.games[1].path.starts_with(f.0.join("Games")));
+        assert!(f
+            .0
+            .join("repo/target/qa/scan-proof/outside/External.exe")
+            .is_file());
     }
 
     #[test]

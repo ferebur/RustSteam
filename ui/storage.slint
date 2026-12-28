@@ -186,17 +186,28 @@ export component StoragePage inherits Rectangle {
     private property <bool> compact: root.height < 370px;
     private property <bool> review: root.found.length > 0;
     private property <string> context: root.group.path;
-    changed context => { root.held = -1; }
+    private property <int> key-tip: -1;
+    private property <bool> key-ready;
+    function cancel-preview() {
+        root.held = -1;
+        root.key-tip = -1;
+        root.key-ready = false;
+        root.long-press = true;
+    }
+    changed context => { root.cancel-preview(); }
+    changed group => { root.cancel-preview(); }
+    changed width => { root.cancel-preview(); }
+    changed height => { root.cancel-preview(); }
     private property <int> sort-mode;
     private property <int> held: -1;
     private property <bool> long-press;
     private property <StorageItem> tip;
     private property <length> anchor-x;
     private property <length> anchor-y;
-    private property <float> bubble-opacity: root.held >= 0 && root.long-press ? 1 : 0;
+    private property <float> bubble-opacity: root.key-ready || (root.held >= 0 && root.long-press) ? 1 : 0;
     animate bubble-opacity { duration: 140ms; easing: ease-out; enabled: !Theme.reduced-motion; }
-    changed selected => { root.held = -1; }
-    changed review => { root.held = -1; }
+    changed selected => { root.cancel-preview(); }
+    changed review => { root.cancel-preview(); }
     vertical-stretch: 1;
     Timer {
         interval: 360ms;
@@ -341,46 +352,135 @@ export component StoragePage inherits Rectangle {
                         text: "Все игры · \{root.total}"; color: Theme.muted; font-size: 13px;
                     }
                     if root.group.size-text != "—" && (root.width >= 760px || root.total == root.group.size-text) : Text {
-                        text: root.width < 760px ? "Удерживайте сегмент" : "Удерживайте сегмент, чтобы увидеть игру";
+                        text: bar.enlarged ? (root.width < 760px ? "Малые доли увеличены" : "Малые доли увеличены · Выбор ← →")
+                            : root.width < 760px ? "Удерживайте сегмент" : "Удерживайте сегмент, чтобы увидеть игру";
                         color: Theme.muted; font-size: 13px;
                     }
                 }
-                Rectangle {
+                // The thin ruler keeps the true shares. The controls below it
+                // reserve usable space even for neighbouring sub-pixel items.
+                bar := FocusScope {
                     height: 24px;
-                    if root.group.size-text == "—" : Rectangle {
+                    enabled: root.group.items.length > 0;
+                    private property <length> minimum: 20px;
+                    private property <bool> enlarged: root.group.items.length > 0
+                        && root.group.items[root.group.items.length - 1].share * self.width < self.minimum;
+                    private property <int> cursor;
+                    private property <bool> pointer-focus;
+                    function select-index(index: int) {
+                        if root.group.items.length == 0 { return; }
+                        bar.cursor = clamp(index, 0, root.group.items.length - 1);
+                        if strip.content-width > strip.width {
+                            // In overflow every key is exactly the minimum width.
+                            strip.scroll-to({ x: (bar.cursor + 0.5) * bar.minimum - strip.width / 2, y: 0px }, ScrollBehavior.instant);
+                        }
+                        if root.key-tip != bar.cursor {
+                            root.cancel-preview();
+                            root.key-tip = bar.cursor;
+                        }
+                    }
+                    changed has-focus => {
+                        if self.has-focus && !self.pointer-focus { bar.select-index(bar.cursor); }
+                        else if !self.has-focus { root.cancel-preview(); }
+                        self.pointer-focus = false;
+                    }
+                    key-pressed(event) => {
+                        if event.modifiers.alt || event.modifiers.control { return reject; }
+                        if event.text == Key.LeftArrow { bar.select-index(bar.cursor - 1); }
+                        else if event.text == Key.RightArrow { bar.select-index(bar.cursor + 1); }
+                        else if event.text == Key.Home { bar.select-index(0); }
+                        else if event.text == Key.End { bar.select-index(root.group.items.length - 1); }
+                        else if event.text == Key.Return || event.text == Key.Space {
+                            if !event.repeat && root.key-tip == bar.cursor && bar.cursor < root.group.items.length {
+                                root.details(root.group.items[bar.cursor].app-id);
+                            } else if !event.repeat { bar.select-index(bar.cursor); }
+                        }
+                        else if event.text == Key.Escape { root.cancel-preview(); }
+                        else { return reject; }
+                        return accept;
+                    }
+                    if root.group.items.length == 0 : Rectangle {
                         height: 12px; border-radius: 4px; background: Theme.line;
                     }
-                    for item[i] in root.group.items : Rectangle {
-                        x: parent.width * item.offset;
-                        width: parent.width * item.share;
-                        Rectangle {
-                            x: 0px;
-                            width: parent.width > 6px ? parent.width - 1px : parent.width;
-                            height: hit.has-hover ? 22px : 14px;
-                            background: hit.has-hover ? Usage.tint(i).brighter(8%) : Usage.tint(i);
-                            border-radius: min(3px, self.width / 2);
-                            animate height, background { duration: 125ms; easing: ease-out; enabled: !Theme.reduced-motion; }
+                    if bar.enlarged && root.group.size-text != "—" : Rectangle {
+                        y: 0px; height: 3px;
+                        for entry[index] in root.group.items : Rectangle {
+                            x: parent.width * entry.offset;
+                            width: min(parent.width * entry.share, parent.width - self.x);
+                            background: Usage.tint(index);
                         }
-                        hit := TouchArea {
-                            mouse-cursor: pointer;
-                            pointer-event(event) => {
-                                if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
-                                    root.long-press = false;
-                                    root.anchor-x = self.absolute-position.x - root.absolute-position.x + self.mouse-x;
-                                    root.anchor-y = self.absolute-position.y - root.absolute-position.y + self.height;
-                                    root.held = i;
+                    }
+                    strip := Flickable {
+                        y: bar.enlarged ? 5px : 0px;
+                        height: bar.height - self.y;
+                        content-width: max(self.width, root.group.items.length * bar.minimum);
+                        content-height: self.height;
+                        flicked => { root.cancel-preview(); }
+                        segments := HorizontalLayout {
+                            x: 0px; y: 0px;
+                            width: strip.content-width; height: strip.height;
+                            for item[i] in root.group.items : segment := Rectangle {
+                                min-width: bar.minimum;
+                                // Slint distributes the space remaining after minima.
+                                horizontal-stretch: max(0, (item.share * segments.width - bar.minimum) / 1px);
+                                accessible-role: button;
+                                accessible-label: "Сегмент \{item.name}, \{item.size-text}, \{Usage.percent(item.share)}";
+                                accessible-action-default => { root.details(item.app-id); }
+                                private property <bool> focused: bar.has-focus && root.key-tip == i;
+                                private property <bool> active: self.focused || hit.has-hover;
+                                changed focused => {
+                                    if self.focused {
+                                        self.ensure-visible(ScrollBehavior.instant);
+                                        root.anchor-x = self.absolute-position.x - root.absolute-position.x + self.width / 2;
+                                        root.anchor-y = self.absolute-position.y - root.absolute-position.y + self.height;
+                                        root.tip = item;
+                                        root.key-ready = true;
+                                    }
                                 }
-                                if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
-                                    root.held = -1;
+                                Rectangle {
+                                    x: 0px;
+                                    width: parent.width - 1px;
+                                    height: segment.active ? min(22px, parent.height) : bar.enlarged ? 12px : 14px;
+                                    background: item.share == 0 ? transparent
+                                        : segment.active ? Usage.tint(i).brighter(8%) : Usage.tint(i);
+                                    border-width: segment.focused || item.share == 0 ? 2px : 0px;
+                                    border-color: segment.focused ? Theme.text
+                                        : segment.active ? Usage.tint(i).brighter(20%) : Usage.tint(i);
+                                    border-radius: 3px;
+                                    animate height, background { duration: 125ms; easing: ease-out; enabled: !Theme.reduced-motion; }
+                                }
+                                hit := TouchArea {
+                                    mouse-cursor: pointer;
+                                    private property <int> down-id;
+                                    pointer-event(event) => {
+                                        if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                                            root.cancel-preview();
+                                            root.held = i;
+                                            root.long-press = false;
+                                            self.down-id = item.app-id;
+                                            bar.cursor = i;
+                                            if !bar.has-focus {
+                                                bar.pointer-focus = true;
+                                                bar.focus();
+                                            }
+                                            root.anchor-x = self.absolute-position.x - root.absolute-position.x + self.mouse-x;
+                                            root.anchor-y = self.absolute-position.y - root.absolute-position.y + self.height;
+                                        }
+                                        if event.kind == PointerEventKind.up { root.held = -1; }
+                                        if event.kind == PointerEventKind.cancel { root.cancel-preview(); }
+                                    }
+                                    moved => {
+                                        if root.key-tip >= 0 { root.cancel-preview(); }
+                                        if root.held == i && (self.mouse-x < 0px || self.mouse-x >= self.width
+                                                || self.mouse-y < 0px || self.mouse-y >= self.height) {
+                                            root.cancel-preview();
+                                        }
+                                    }
+                                    clicked => {
+                                        if !root.long-press && self.down-id == item.app-id { root.details(item.app-id); }
+                                    }
                                 }
                             }
-                            moved => {
-                                if self.mouse-x < 0px || self.mouse-x >= self.width || self.mouse-y < 0px || self.mouse-y >= self.height {
-                                    root.held = -1;
-                                    root.long-press = true;
-                                }
-                            }
-                            clicked => { if !root.long-press { root.details(item.app-id); } }
                         }
                     }
                 }

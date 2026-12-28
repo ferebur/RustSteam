@@ -383,7 +383,8 @@ mod tests {
         let extra = root.join("Games");
         let apps = extra.join("steamapps");
         let common = apps.join("common");
-        fs::create_dir_all(&common).unwrap();
+        let installed = common.join("7 Days To Die");
+        fs::create_dir_all(&installed).unwrap();
         fs::write(
             apps.join("appmanifest_251570.acf"),
             r#""AppState" { "appid" "251570" "name" "7 Days to Die" "installdir" "7 Days To Die" "StateFlags" "4" }"#,
@@ -408,6 +409,7 @@ mod tests {
             assert!(result.warning.is_none());
             assert_eq!(result.libraries, [extra.clone(), root.clone()]);
         }
+        fs::remove_dir(&installed).unwrap();
         fs::remove_dir(&common).unwrap();
         write_library_folders_vdf(&root, &[]);
         let result = super::discover_for_settings(&settings).unwrap();

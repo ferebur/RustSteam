@@ -948,6 +948,81 @@ fn storage_workflow(window: &MinimalSoftwareWindow, events: &Receiver<Event>) {
     assert_eq!(received.try_recv().unwrap(), 1);
     click(window, 1160., y as f32);
     assert_eq!(received.try_recv().unwrap(), 5);
+    // No whole pixel in the original proportional chart belonged to these
+    // neighbouring titles. The last title has an unknown size.
+    {
+        let mut data = lock_games(&shared);
+        for (game, bytes) in data.games.iter_mut().zip([1 << 40, 1024, 2, 1, 0]) {
+            game.size_on_disk = bytes;
+        }
+        storage::populate(&app, &data);
+    }
+    let colors = [
+        green,
+        [0x77, 0xaf, 0xff],
+        [0xcc, 0x99, 0xff],
+        [0xe6, 0xb3, 0x6f],
+        [0xf1, 0x8f, 0xa7],
+    ];
+    for width in [1220, 780, 1440] {
+        window.set_size(PhysicalSize::new(width, 790));
+        let frame = hover_frame(window, 100., 50.);
+        // The narrow reference ruler can span the entire width. Take
+        // the middle of the colored rows to hit the actual controls.
+        let bands: Vec<_> = (70..245)
+            .filter(|&row| {
+                (0..width as usize)
+                    .filter(|&x| pixel(&frame, x, row) == green)
+                    .count()
+                    > width as usize / 3
+            })
+            .collect();
+        assert!(!bands.is_empty());
+        let row = bands[bands.len() / 2];
+        let mut centers = Vec::new();
+        for (rank, color) in colors.iter().enumerate() {
+            let xs: Vec<_> = (0..width as usize)
+                .filter(|&x| pixel(&frame, x, row) == *color)
+                .collect();
+            assert!(!xs.is_empty(), "unreachable rank {rank}, width {width}");
+            let left = xs[0];
+            let right = *xs.last().unwrap();
+            assert!(right - left >= 12, "tiny segment {rank} at {width}");
+            let x = ((left + right) / 2) as f32;
+            centers.push(x);
+            let hovered = hover_frame(window, x, row as f32);
+            assert_ne!(pixel(&frame, left, row), pixel(&hovered, left, row));
+            click(window, x, row as f32);
+            assert_eq!(received.try_recv().unwrap(), rank as i32 + 1);
+            assert!(received.try_recv().is_err());
+        }
+        key(window, Key::Home);
+        for id in 1..=5 {
+            if id > 1 {
+                key(window, Key::RightArrow);
+            }
+            key(window, Key::Return);
+            assert_eq!(received.try_recv().unwrap(), id);
+        }
+        key(window, Key::LeftArrow);
+        key(window, " ");
+        assert_eq!(received.try_recv().unwrap(), 4);
+        let from = LogicalPosition::new(centers[2], row as f32);
+        let to = LogicalPosition::new(centers[3], row as f32);
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position: from,
+            button,
+        });
+        window.dispatch_event(WindowEvent::PointerMoved { position: to });
+        window.dispatch_event(WindowEvent::PointerReleased {
+            position: to,
+            button,
+        });
+        draw(window);
+        assert!(received.try_recv().is_err(), "drag selected a neighbour");
+    }
+    window.set_size(PhysicalSize::new(1220, 790));
+    draw(window);
     let wait = || {
         while app.get_scanning() || app.get_adding_found() {
             events.recv_timeout(Duration::from_secs(5)).unwrap()();
