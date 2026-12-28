@@ -1,4 +1,4 @@
-import { ListView } from "std-widgets.slint";
+import { LineEdit, ListView } from "std-widgets.slint";
 import { Theme, Action } from "controls.slint";
 import { Cover } from "games.slint";
 
@@ -152,7 +152,10 @@ component FoundRow inherits Rectangle {
                 Text { text: root.item.evidence; font-size: 12px; color: Theme.accent; }
                 Text { text: root.item.size-text; font-size: 12px; color: Theme.muted; horizontal-stretch: 1; }
             }
-            Text { text: root.item.path; overflow: elide; color: Theme.muted; font-size: 13px; }
+            LineEdit {
+                accessible-label: "Путь к игре " + root.item.name;
+                text: root.item.path; read-only: true; height: 28px; horizontal-stretch: 1;
+            }
         }
         Action {
             label: "Добавить";

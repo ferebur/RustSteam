@@ -1,6 +1,7 @@
 import { LineEdit, ListView, ScrollView } from "std-widgets.slint";
 import { Action, EmptyState, Hint, Theme, NavItem } from "controls.slint";
 import { Cover, Art, GameEntry, GameStatus } from "games.slint";
+import { ThemeEditor } from "theme-editor.slint";
 import { LibraryPage, Scope, Filter } from "library.slint";
 import { Appearance, Collection, CollectionDialog, GameDetails, Edit, FileTarget } from "personal.slint";
 export { FileTarget }
@@ -239,6 +240,34 @@ export component AppWindow inherits Window {
     in property <bool> theme-busy;
     in property <string> theme-message;
     in property <string> theme-location;
+    in-out property <string> custom-family <=> Theme.custom-family;
+    in-out property <color> custom-accent <=> Theme.custom-accent;
+    in-out property <color> custom-canvas <=> Theme.custom-canvas;
+    in-out property <bool> family-available <=> Theme.family-available;
+    out property <color> active-canvas: Theme.canvas;
+    out property <color> active-accent: Theme.accent;
+    out property <string> current-family: Theme.family;
+    out property <[string]> basic-fonts: Theme.families;
+    in property <bool> fonts-busy;
+    in property <string> font-warning;
+    in property <[string]> theme-families;
+    in-out property <bool> theme-editor;
+    in-out property <int> draft-font;
+    in-out property <string> draft-accent;
+    in-out property <string> draft-canvas;
+    in property <string> draft-error;
+    in property <color> sample-accent;
+    in property <color> sample-canvas;
+    callback open-theme();
+    callback save-theme();
+    callback preview-theme();
+    public function use-colors(ink: color, paper: color) {
+        if ink == Theme.swatch(0) { Theme.accent-index = 0; }
+        if paper == #101116 { Theme.palette-index = 0; }
+        Theme.custom-accent = ink == Theme.swatch(Theme.accent-index) ? transparent : ink;
+        Theme.custom-canvas = paper == Theme.base-canvas ? transparent : paper;
+    }
+    changed theme-editor => { shortcuts.focus(); }
     in property <bool> art-busy;
     in property <bool> file-busy;
     callback browse-file(FileTarget);
@@ -423,6 +452,10 @@ export component AppWindow inherits Window {
 
     shortcuts := FocusScope {
         capture-key-pressed(ev) => {
+            if root.theme-editor {
+                if ev.text == Key.Escape { root.theme-editor = false; return accept; }
+                return reject;
+            }
             if ev.modifiers.control && !ev.modifiers.alt && !ev.modifiers.shift
                 && (ev.text == "k" || ev.text == "K" || ev.text == "л" || ev.text == "Л") {
                 if !ev.repeat { root.toggle-palette(); }
@@ -857,6 +890,8 @@ export component AppWindow inherits Window {
                         available: root.editable && !root.theme-busy && !root.art-busy && !root.file-busy;
                         message: root.theme-message;
                         theme-location: root.theme-location;
+                        font-warning: root.font-warning;
+                        open-editor => { root.open-theme(); }
                         transfer(exporting) => {
                             if exporting { root.transfer-theme(true, ""); }
                             else { root.browse-file(FileTarget.theme); }
@@ -996,7 +1031,21 @@ export component AppWindow inherits Window {
                 }
             }
         }
-        if root.status-hint != "" : Rectangle {
+        if root.theme-editor : ThemeEditor {
+            x: 0px; y: 0px; width: root.width; height: root.height;
+            families: root.theme-families;
+            busy: root.fonts-busy;
+            error-text: root.draft-error;
+            sample-accent: root.sample-accent;
+            sample-canvas: root.sample-canvas;
+            accent-code <=> root.draft-accent;
+            canvas-code <=> root.draft-canvas;
+            font-choice <=> root.draft-font;
+            edited => { root.preview-theme(); }
+            close => { root.theme-editor = false; }
+            apply => { root.save-theme(); }
+        }
+        if root.status-hint != "" && !root.theme-editor : Rectangle {
             width: min(530px, parent.width - 40px);
             height: max(48px, notification.preferred-height + 20px);
             y: parent.height - self.height - 18px;

@@ -12,3 +12,4 @@ pub mod search;
 pub mod settings;
 pub mod steam;
 pub mod streaks;
+pub mod theme;

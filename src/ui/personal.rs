@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use ruststeam::home::Block;
 use ruststeam::local::LocalGame;
-use ruststeam::profile::{AppearanceChange, Design, Profile, Style, ThemePreset};
+use ruststeam::profile::{AppearanceChange, Design, Profile, Style};
 use ruststeam::steam::manifest::InstalledGame;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
@@ -125,7 +125,7 @@ pub(super) fn wire(
     library: &SharedLibrary,
     path: std::path::PathBuf,
 ) -> Result<Writer, slint::PlatformError> {
-    wire_theme(app, library, path.clone());
+    super::theme::wire(app, library, path.clone());
     let (send, receive) = mpsc::channel::<WriteRequest>();
     let source = library.clone();
     let weak = app.as_weak();
@@ -510,6 +510,7 @@ pub(super) fn wire(
                     spacing: app.get_spacing_index() as u8,
                     density: app.get_density_index() as u8,
                 };
+                profile.custom = super::theme::custom(&app);
                 profile.accent = app.get_accent_index() as u8;
                 profile.theme = app.get_palette_index() as u8;
                 profile.layout = app.get_layout_mode() as u8;
@@ -525,6 +526,7 @@ pub(super) fn wire(
                 profile.brand.clear();
                 profile.brand_icon.clear();
                 profile.style = Style::default();
+                profile.custom = Default::default();
                 profile.accent = 0;
                 profile.theme = 0;
                 profile.layout = 0;
@@ -657,103 +659,11 @@ pub(super) fn initialize(app: &AppWindow, catalog: &mut Catalog, profile: Profil
 pub(super) fn apply(app: &AppWindow, profile: &Profile) {
     show_wallpaper(app, profile);
     show_brand(app, profile);
-    apply_theme(app, profile.preset());
+    super::theme::apply(app, profile.preset());
     app.set_layout_mode(profile.layout.into());
     app.set_sort_mode(profile.sort.into());
     app.set_show_hero(profile.show_hero);
     app.set_show_art(profile.show_art);
-}
-
-fn apply_theme(app: &AppWindow, preset: ThemePreset) {
-    app.set_accent_index(preset.accent.into());
-    app.set_palette_index(preset.palette.into());
-    app.set_font_index(preset.style.font.into());
-    app.set_background_index(preset.style.background.into());
-    app.set_spacing_index(preset.style.spacing.into());
-    app.set_density_index(preset.style.density.into());
-}
-
-fn wire_theme(app: &AppWindow, library: &SharedLibrary, path: std::path::PathBuf) {
-    let weak = app.as_weak();
-    let shared = library.clone();
-    app.on_transfer_theme(move |exporting, selected| {
-        let Some(app) = weak.upgrade() else { return };
-        if !app.get_editable() || app.get_theme_busy() {
-            return;
-        }
-        let (preset, active) = {
-            let data = lock_games(&shared);
-            (
-                data.profile.preset(),
-                data.profile_file.clone().unwrap_or_else(|| path.clone()),
-            )
-        };
-        let alternative = if exporting && active == path {
-            ruststeam::data::profile_alternative(&path)
-        } else {
-            None
-        };
-        let path = if exporting {
-            active.with_file_name("theme.txt")
-        } else {
-            if selected.is_empty() {
-                return;
-            }
-            std::path::PathBuf::from(selected.as_str())
-        };
-        let weak = app.as_weak();
-        app.set_theme_busy(true);
-        app.set_theme_message("Работа с файлом…".into());
-        let task = std::thread::Builder::new()
-            .name("theme".into())
-            .spawn(move || {
-                let transfer = |file: &std::path::Path| {
-                    if exporting {
-                        preset.export(file).map(|()| None)
-                    } else {
-                        ThemePreset::import(file).map(Some)
-                    }
-                };
-                let mut file = path;
-                let mut result = transfer(&file);
-                if let (Some(alt), Err(e)) = (alternative, &result) {
-                    if e.kind() == std::io::ErrorKind::PermissionDenied {
-                        file = alt.join("theme.txt");
-                        result = transfer(&file);
-                    }
-                }
-                let _ = weak.upgrade_in_event_loop(move |app| {
-                    app.set_theme_busy(false);
-                    if result.is_ok() {
-                        app.set_theme_location(path_text(Some(&file)));
-                    }
-                    let message = match result {
-                        Ok(Some(theme)) if app.get_editable() => {
-                            apply_theme(&app, theme);
-                            app.invoke_edit(Edit::Preferences, 0, Default::default());
-                            "Тема применена."
-                        }
-                        Ok(Some(_)) => "Профиль недоступен для записи.",
-                        Ok(None) => "Тема сохранена в theme.txt.",
-                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                            "Переименуйте существующий theme.txt перед экспортом."
-                        }
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                            "Выбранный файл темы не найден."
-                        }
-                        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-                            "Файл темы повреждён или версия не поддерживается."
-                        }
-                        Err(_) => "Ошибка доступа к файлу темы.",
-                    };
-                    app.set_theme_message(message.into());
-                });
-            });
-        if task.is_err() {
-            app.set_theme_busy(false);
-            app.set_theme_message("Не удалось запустить обработку темы.".into());
-        }
-    });
 }
 
 fn entry(catalog: &Catalog, game: &InstalledGame) -> GameEntry {

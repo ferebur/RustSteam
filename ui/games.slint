@@ -266,8 +266,6 @@ export component GameCard inherits Rectangle {
     // TouchArea is an ancestor, not a translated sibling. Its hover and
     // pointer coordinates remain stable while descendants and buttons move.
     hit := TouchArea {
-        width: root.width;
-        height: root.height;
         mouse-cursor: pointer;
         Tooltip { text: @markdown("\{root.game.name}"); }
         clicked => { root.details(); }

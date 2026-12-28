@@ -42,14 +42,17 @@ export component Appearance inherits Rectangle {
     in property <string> message;
     in property <string> theme-location;
     callback transfer(bool);
+    callback open-editor();
+    in property <string> font-warning;
     background: Theme.panel;
-    border-radius: 14px;
+    border-radius: 9px;
     VerticalLayout {
         padding: 20px;
         spacing: 12px;
         HorizontalLayout {
             cross-axis-alignment: center;
             Text { text: "Оформление"; color: Theme.text; font-size: 18px; font-weight: 650; horizontal-stretch: 1; }
+            Action { label: "Собрать тему"; enabled: root.available; primary: true; clicked => { root.open-editor(); } }
             Action { label: "Вернуть стандартное"; enabled: root.available; tab: true; icon: @image-url("icons/refresh.svg"); clicked => { root.reset(); } }
         }
         HorizontalLayout {
@@ -59,8 +62,8 @@ export component Appearance inherits Rectangle {
             Text { text: "Тема"; font-size: Theme.body-size; color: Theme.text; horizontal-stretch: 1; }
             for name[i] in ["Графит", "Полночь", "Чёрная"] : Action {
                 label: name;
-                active: Theme.palette-index == i;
-                clicked => { Theme.palette-index = i; root.edited(); }
+                active: Theme.custom-canvas == transparent && Theme.palette-index == i;
+                clicked => { Theme.custom-canvas = transparent; Theme.palette-index = i; root.edited(); }
             }
         }
         HorizontalLayout {
@@ -72,23 +75,23 @@ export component Appearance inherits Rectangle {
                 height: 34px;
                 width: 34px;
                 border-radius: 17px;
-                border-color: keys.has-focus || hit.has-hover ? Theme.text : Theme.accent-index == i ? Theme.swatch(i) : transparent;
+                border-color: keys.has-focus || hit.has-hover ? Theme.text : Theme.custom-accent == transparent && Theme.accent-index == i ? Theme.swatch(i) : transparent;
                 border-width: 1.5px;
                 accessible-role: button;
                 accessible-label: name;
-                accessible-action-default => { Theme.accent-index = i; root.edited(); }
+                accessible-action-default => { Theme.custom-accent = transparent; Theme.accent-index = i; root.edited(); }
                 Rectangle {
                     background: Theme.swatch(i);
                     border-radius: 14px;
                     height: 26px; width: 26px;
-                    if Theme.accent-index == i : Image { width: 17px; height: 17px; source: @image-url("icons/check.svg"); colorize: #121317; }
+                    if Theme.custom-accent == transparent && Theme.accent-index == i : Image { width: 17px; height: 17px; source: @image-url("icons/check.svg"); colorize: #121317; }
                 }
-                hit := TouchArea { mouse-cursor: pointer; clicked => { Theme.accent-index = i; root.edited(); } }
+                hit := TouchArea { mouse-cursor: pointer; clicked => { Theme.custom-accent = transparent; Theme.accent-index = i; root.edited(); } }
                 keys := FocusScope {
                     width: 0px;
                     key-pressed(ev) => {
                         if ev.text == Key.Space || ev.text == Key.Return {
-                            Theme.accent-index = i;
+                            Theme.custom-accent = transparent; Theme.accent-index = i;
                             root.edited();
                             return accept;
                         }
@@ -122,7 +125,12 @@ export component Appearance inherits Rectangle {
         HorizontalLayout {
             height: 36px; cross-axis-alignment: center;
             Text { text: "Шрифт"; font-size: Theme.body-size; color: Theme.text; horizontal-stretch: 1; }
-            ComboBox {
+            Action { label: "Все шрифты"; tab: true; enabled: root.available; clicked => { root.open-editor(); } }
+            if Theme.custom-family != "" : Text {
+                text: Theme.family; color: Theme.text; font-size: 14px; width: 218px; overflow: elide;
+                horizontal-alignment: right;
+            }
+            if Theme.custom-family == "" : ComboBox {
                 width: 218px; height: 36px;
                 accessible-label: "Выбрать шрифт";
                 enabled: root.available;
@@ -131,6 +139,7 @@ export component Appearance inherits Rectangle {
                 selected => { root.edited(); }
             }
         }
+        if root.font-warning != "" : Hint { text: root.font-warning; }
         StyleChoice {
             title: "Фон";
             choices: ["Сплошной", "Глубина", "Акцент"];
@@ -161,7 +170,8 @@ export component Appearance inherits Rectangle {
             Action { label: "Импорт"; enabled: root.available; clicked => { root.transfer(false); } }
             Action { label: "Экспорт"; enabled: root.available; clicked => { root.transfer(true); } }
         }
-        Hint { text: root.theme-location; wrap: char-wrap; }
+        Hint { text: "Экспорт сохранит цвета, шрифт, отступы и плотность. Для переноса выберите этот файл при импорте."; }
+        if root.message != "" : Hint { text: root.theme-location; wrap: char-wrap; }
         if root.message != "" : Hint { text: root.message; }
         Rectangle { height: 1px; background: Theme.line; }
         Toggle {

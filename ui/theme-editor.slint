@@ -1,0 +1,174 @@
+import { ComboBox, LineEdit } from "std-widgets.slint";
+import { Action, Theme } from "controls.slint";
+
+component PaintField inherits HorizontalLayout {
+    in property <string> title;
+    in property <color> value;
+    in-out property <string> code;
+    callback edited;
+    height: 36px;
+    cross-axis-alignment: center;
+    spacing: 10px;
+    Text { text: root.title; color: Theme.text; font-size: 14px; horizontal-stretch: 1; }
+    Rectangle {
+        width: 22px; height: 22px; border-radius: 6px; background: root.value;
+        border-color: Theme.text.with-alpha(0.22); border-width: 1px;
+    }
+    LineEdit {
+        width: 127px;
+        height: 36px;
+        accessible-label: root.title + " HEX";
+        text <=> root.code;
+        placeholder-text: "#RRGGBB";
+        edited => { root.edited(); }
+    }
+}
+
+export component ThemeEditor inherits Rectangle {
+    in property <[string]> families;
+    in property <bool> busy;
+    in property <string> error-text;
+    in property <color> sample-accent;
+    in property <color> sample-canvas;
+    in-out property <string> accent-code;
+    in-out property <string> canvas-code;
+    in-out property <int> font-choice;
+    callback edited();
+    callback close();
+    callback apply();
+    private property <bool> compact: root.height < 440px;
+    private property <string> example-family: root.font-choice >= 0 && root.font-choice < root.families.length
+        ? root.families[root.font-choice] : Theme.family;
+    background: #05060ab8;
+    TouchArea { }
+    panel := Rectangle {
+        width: min(638px, root.width - 32px);
+        height: root.compact ? min(root.height - 20px, 372px) : 419px;
+        border-radius: 12px;
+        background: Theme.panel;
+        border-color: Theme.line;
+        border-width: 1px;
+        VerticalLayout {
+            padding: root.compact ? 14px : 22px;
+            spacing: root.compact ? 7px : 13px;
+            HorizontalLayout {
+                height: 32px;
+                cross-axis-alignment: center;
+                Text { text: "Собрать тему"; color: Theme.text; font-size: 20px; font-weight: 650; horizontal-stretch: 1; }
+                Action {
+                    tab: true;
+                    label: "Сбросить";
+                    description: "Сбросить образец темы";
+                    clicked => {
+                        root.font-choice = 0;
+                        root.accent-code = "#FF945C";
+                        root.canvas-code = "#101116";
+                        root.edited();
+                    }
+                }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                min-height: 62px;
+                background: root.sample-canvas;
+                border-width: 1px;
+                border-color: Theme.line;
+                border-radius: 8px;
+                HorizontalLayout {
+                    padding-left: 18px; padding-right: 18px; spacing: 14px;
+                    cross-axis-alignment: center;
+                    Rectangle {
+                        width: 4px; height: 36px; border-radius: 2px; background: root.sample-accent;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 3px;
+                        Text {
+                            text: "Моя библиотека";
+                            font-family: root.example-family;
+                            font-weight: 660;
+                            font-size: 20px;
+                            color: Theme.text;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: "Северный ветер  ·  12,4 ГБ";
+                            font-family: root.example-family;
+                            font-size: 13px; color: Theme.muted;
+                            overflow: elide;
+                        }
+                    }
+                    Rectangle {
+                        width: 118px; height: 35px; border-radius: 6px; background: root.sample-accent;
+                        Text {
+                            text: "Играть";
+                            font-family: root.example-family;
+                            font-weight: 600;
+                            font-size: 14px;
+                            color: #101218;
+                            vertical-alignment: center;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                height: 36px; spacing: 10px; cross-axis-alignment: center;
+                Text { text: root.busy ? "Загружаем шрифты…" : "Шрифт интерфейса"; color: Theme.text; horizontal-stretch: 1; }
+                ComboBox {
+                    width: 340px; height: 36px;
+                    accessible-label: "Шрифты Windows";
+                    enabled: !root.busy;
+                    model: root.families;
+                    current-index <=> root.font-choice;
+                }
+            }
+            HorizontalLayout {
+                height: 36px;
+                spacing: 28px;
+                PaintField {
+                    title: "Акцент"; value: root.sample-accent; code <=> root.accent-code;
+                    edited => { root.edited(); }
+                }
+                PaintField {
+                    title: "Фон"; value: root.sample-canvas; code <=> root.canvas-code;
+                    edited => { root.edited(); }
+                }
+            }
+            HorizontalLayout {
+                height: 36px;
+                spacing: 7px;
+                cross-axis-alignment: center;
+                Text { text: "Сочетания"; color: Theme.muted; horizontal-stretch: 1; }
+                for pair in [
+                    {name: "Залив", ink: "#79DDC2", paper: "#0C1A20"},
+                    {name: "Аметист", ink: "#C6AAFF", paper: "#19142B"},
+                    {name: "Песок", ink: "#FFC788", paper: "#201914"}
+                ] : Action {
+                    label: pair.name;
+                    active: root.accent-code == pair.ink && root.canvas-code == pair.paper;
+                    clicked => {
+                        root.accent-code = pair.ink;
+                        root.canvas-code = pair.paper;
+                        root.edited();
+                    }
+                }
+            }
+            Text {
+                height: 20px;
+                text: root.error-text != "" ? root.error-text : "Задайте два цвета в HEX или выберите сочетание.";
+                color: root.error-text != "" ? #ffaf98 : Theme.muted;
+                font-size: 13px;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                height: 36px;
+                spacing: 8px;
+                alignment: end;
+                Action { label: "Отмена"; clicked => { root.close(); } }
+                Action { label: "Применить тему"; enabled: !root.busy && root.error-text == "" && root.font-choice >= 0;
+                    primary: true; clicked => { root.apply(); } }
+            }
+        }
+    }
+}

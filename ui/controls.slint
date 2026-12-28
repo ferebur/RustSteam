@@ -8,21 +8,30 @@ export global Theme {
     in-out property <int> density-index;
     // Keep the original profile indices stable when adding more families.
     out property <[string]> families: ["Segoe UI", "Arial", "Verdana", "Calibri", "Tahoma", "Trebuchet MS", "Georgia", "Consolas"];
-    out property <string> family: families[font-index];
+    in-out property <string> custom-family;
+    in-out property <bool> family-available;
+    in-out property <color> custom-accent: transparent;
+    in-out property <color> custom-canvas: transparent;
+    out property <string> family: family-available && custom-family != "" ? custom-family : families[font-index];
     out property <length> body-size: 14px;
     out property <length> gap: spacing-index == 1 ? 8px : spacing-index == 2 ? 20px : 14px;
     out property <length> row-adjust: density-index == 1 ? -6px : density-index == 2 ? 8px : 0px;
     out property <length> card-width: density-index == 1 ? 184px : density-index == 2 ? 244px : 210px;
     out property <brush> backdrop: background-index == 1 ? @linear-gradient(145deg, raised, canvas 65%)
         : background-index == 2 ? @linear-gradient(45deg, canvas, accent.mix(canvas, 85%)) : canvas;
-    out property <color> canvas: palette-index == 1 ? #0b1421 : palette-index == 2 ? #060708 : #101116;
-    out property <color> sidebar: palette-index == 1 ? #101c2c : palette-index == 2 ? #0b0c0e : #15161d;
-    out property <color> panel: palette-index == 1 ? #142336 : palette-index == 2 ? #141518 : #1b1d26;
-    out property <color> raised: palette-index == 1 ? #20334b : palette-index == 2 ? #212326 : #242733;
-    out property <color> line: palette-index == 1 ? #283b51 : palette-index == 2 ? #2a2b30 : #30323e;
+    out property <color> base-canvas: palette-index == 1 ? #0b1421 : palette-index == 2 ? #060708 : #101116;
+    out property <color> canvas: custom-canvas != transparent ? custom-canvas : base-canvas;
+    out property <color> sidebar: custom-canvas != transparent ? custom-canvas.mix(#ffffff, 98%)
+        : palette-index == 1 ? #101c2c : palette-index == 2 ? #0b0c0e : #15161d;
+    out property <color> panel: custom-canvas != transparent ? custom-canvas.mix(#ffffff, 95%)
+        : palette-index == 1 ? #142336 : palette-index == 2 ? #141518 : #1b1d26;
+    out property <color> raised: custom-canvas != transparent ? custom-canvas.mix(#ffffff, 91%)
+        : palette-index == 1 ? #20334b : palette-index == 2 ? #212326 : #242733;
+    out property <color> line: custom-canvas != transparent ? custom-canvas.mix(#ffffff, 84%)
+        : palette-index == 1 ? #283b51 : palette-index == 2 ? #2a2b30 : #30323e;
     out property <color> text: #f5f6fa;
     out property <color> muted: #aaafc1;
-    out property <color> accent: swatch(accent-index);
+    out property <color> accent: custom-accent != transparent ? custom-accent : swatch(accent-index);
     public pure function swatch(i: int) -> color {
         return i == 1 ? #82bfff : i == 2 ? #61e0b0 : i == 3 ? #be9bff
             : i == 4 ? #ff8eac : i == 5 ? #fbd46f : #ff945c;

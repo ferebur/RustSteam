@@ -705,6 +705,81 @@ fn library_clicks_keyboard_and_saved_profile() {
 }
 
 #[cfg(windows)]
+fn theme_workflow(app: &AppWindow, window: &MinimalSoftwareWindow, events: &Receiver<Event>) {
+    app.set_active_section(Section::Settings);
+    window.set_size(PhysicalSize::new(1220, 790));
+    app.invoke_open_theme();
+    while app.get_fonts_busy() {
+        events.recv_timeout(Duration::from_secs(5)).unwrap()();
+    }
+    assert!(app.get_theme_editor());
+    let choices = app.get_theme_families();
+    let first_extra = app.get_basic_fonts().row_count();
+    assert!(choices.row_count() > first_extra);
+    let selected = choices
+        .iter()
+        .position(|face| face == "Cambria")
+        .unwrap_or(first_extra);
+    let family = choices.row_data(selected).unwrap();
+    app.set_draft_font(selected as i32);
+    app.set_draft_accent("#090A0B".into());
+    app.invoke_preview_theme();
+    assert!(!app.get_draft_error().is_empty());
+    app.invoke_save_theme();
+    assert!(app.get_theme_editor());
+    assert_eq!(app.get_custom_accent().alpha(), 0);
+    key(window, Key::Escape);
+    assert!(!app.get_theme_editor());
+    assert_eq!(app.get_current_family(), "Segoe UI");
+    app.invoke_open_theme();
+    assert_eq!(app.get_draft_font(), 0);
+    app.set_draft_font(selected as i32);
+    app.set_draft_accent("#79DDC2".into());
+    app.set_draft_canvas("#0C1A20".into());
+    app.invoke_preview_theme();
+    draw(window);
+    assert!(app.get_draft_error().is_empty());
+    capture(window, "theme-builder");
+    window.set_size(PhysicalSize::new(780, 360));
+    capture(window, "theme-builder-small");
+    app.invoke_save_theme();
+    assert!(!app.get_theme_editor());
+    assert_eq!(app.get_current_family(), family);
+    assert_eq!(
+        app.get_active_accent(),
+        slint::Color::from_rgb_u8(0x79, 0xdd, 0xc2)
+    );
+    assert_eq!(
+        app.get_active_canvas(),
+        slint::Color::from_rgb_u8(0x0c, 0x1a, 0x20)
+    );
+    window.set_size(PhysicalSize::new(1220, 790));
+    capture(window, "theme-applied");
+    app.invoke_transfer_theme(true, Default::default());
+    while app.get_theme_busy() {
+        events.recv_timeout(Duration::from_secs(5)).unwrap()();
+    }
+    let file = app.get_theme_location();
+    let preset =
+        ruststeam::profile::ThemePreset::import(std::path::Path::new(file.as_str())).unwrap();
+    assert_eq!(preset.custom.family, family.as_str());
+    let mut absent = preset.clone();
+    absent.custom.family = "Missing RustSteam QA Family".into();
+    theme::apply(app, absent);
+    assert_eq!(app.get_current_family(), "Segoe UI");
+    assert!(!app.get_font_warning().is_empty());
+    app.invoke_edit(Edit::Reset, 0, Default::default());
+    assert_eq!(app.get_custom_canvas().alpha(), 0);
+    assert!(app.get_custom_family().is_empty());
+    app.invoke_transfer_theme(false, file);
+    while app.get_theme_busy() {
+        events.recv_timeout(Duration::from_secs(5)).unwrap()();
+    }
+    assert_eq!(app.get_current_family(), family);
+    assert_eq!(theme::custom(app), preset.custom);
+}
+
+#[cfg(windows)]
 fn storage_workflow(window: &MinimalSoftwareWindow, events: &Receiver<Event>) {
     use ruststeam::scan::Drive;
     use std::fs;
@@ -853,9 +928,11 @@ fn storage_workflow(window: &MinimalSoftwareWindow, events: &Receiver<Event>) {
     app.set_storage_index(2);
     app.invoke_start_scan();
     assert!(!app.get_scanning());
+    theme_workflow(&app, window, events);
     app.hide().unwrap();
     writer.finish();
     let saved = Profile::load(&profile).unwrap();
+    assert_eq!(saved.custom, theme::custom(&app));
     assert_eq!(saved.local_games.len(), 1);
     assert_eq!(saved.local_games.values().next().unwrap().size_on_disk, 13);
     fs::remove_dir_all(&folder).unwrap();

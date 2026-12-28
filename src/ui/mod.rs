@@ -11,11 +11,13 @@ mod catalog;
 mod controller;
 mod covers;
 mod dialog;
+mod fonts;
 #[cfg(test)]
 mod headless;
 mod personal;
 mod scanning;
 mod storage;
+mod theme;
 
 use catalog::Catalog;
 use std::path::PathBuf;

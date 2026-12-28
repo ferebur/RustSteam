@@ -4,6 +4,7 @@
 
 use crate::home::HomeLayout;
 use crate::local::LocalGame;
+use crate::theme::CustomTheme;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
@@ -65,35 +66,61 @@ impl Style {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThemePreset {
     pub accent: u8,
     pub palette: u8,
     pub style: Style,
+    pub custom: CustomTheme,
 }
 
 impl ThemePreset {
-    fn validate(self) -> io::Result<()> {
+    fn validate(&self) -> io::Result<()> {
         if self.accent > 5 || self.palette > 2 {
             return Err(invalid());
         }
+        self.custom.validate().map_err(|_| invalid())?;
         self.style.validate()
     }
 
-    pub fn export(self, path: &Path) -> io::Result<()> {
+    pub fn export(&self, path: &Path) -> io::Result<()> {
         self.validate()?;
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
         let mut file = File::create_new(path)?;
-        writeln!(
+        let plain = self.custom == CustomTheme::default();
+        let version = if plain { 1 } else { 2 };
+        write!(
             file,
-            "RustSteamTheme/1\t{}\t{}\t{}",
+            "RustSteamTheme/{version}\t{}\t{}\t{}",
             self.accent,
             self.palette,
             self.style.encode()
         )?;
+        if !plain {
+            write!(file, "\t{}", self.custom.encode())?;
+        }
+        writeln!(file)?;
         file.sync_all()
+    }
+
+    /// Create a fresh file on every export. create_new handles races without
+    /// overwriting the user's earlier theme, even across multiple clients.
+    pub fn export_next(&self, path: &Path) -> io::Result<std::path::PathBuf> {
+        for n in 1..=999 {
+            let next = if n == 1 {
+                path.to_owned()
+            } else {
+                path.with_file_name(format!("theme-{n}.txt"))
+            };
+            match self.export(&next) {
+                Ok(()) => return Ok(next),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Err(io::ErrorKind::AlreadyExists.into())
     }
 
     pub fn import(path: &Path) -> io::Result<Self> {
@@ -102,22 +129,22 @@ impl ThemePreset {
         if data.len() > 256 || data.lines().count() != 1 {
             return Err(invalid());
         }
-        let mut fields = data.lines().next().ok_or_else(invalid)?.splitn(4, '\t');
-        if fields.next() != Some("RustSteamTheme/1") {
-            return Err(invalid());
-        }
+        let fields: Vec<_> = data
+            .lines()
+            .next()
+            .ok_or_else(invalid)?
+            .split('\t')
+            .collect();
+        let custom = match (fields.first(), fields.len()) {
+            (Some(&"RustSteamTheme/1"), 7) => CustomTheme::default(),
+            (Some(&"RustSteamTheme/2"), 10) => CustomTheme::decode(&fields[7..].join("\t"))?,
+            _ => return Err(invalid()),
+        };
         let preset = Self {
-            accent: fields
-                .next()
-                .ok_or_else(invalid)?
-                .parse()
-                .map_err(|_| invalid())?,
-            palette: fields
-                .next()
-                .ok_or_else(invalid)?
-                .parse()
-                .map_err(|_| invalid())?,
-            style: Style::parse(fields.next().ok_or_else(invalid)?)?,
+            accent: fields[1].parse().map_err(|_| invalid())?,
+            palette: fields[2].parse().map_err(|_| invalid())?,
+            style: Style::parse(&fields[3..7].join("\t"))?,
+            custom,
         };
         preset.validate()?;
         Ok(preset)
@@ -224,6 +251,7 @@ pub struct Profile {
     pub accent: u8,
     pub theme: u8,
     pub style: Style,
+    pub custom: CustomTheme,
     pub layout: u8,
     pub sort: u8,
     pub show_hero: bool,
@@ -247,6 +275,7 @@ impl Default for Profile {
             accent: 0,
             theme: 0,
             style: Style::default(),
+            custom: CustomTheme::default(),
             layout: 0,
             sort: 0,
             show_hero: true,
@@ -272,6 +301,7 @@ impl Profile {
             accent: self.accent,
             palette: self.theme,
             style: self.style,
+            custom: self.custom.clone(),
         }
     }
 
@@ -383,6 +413,9 @@ impl Profile {
         if self.style != Style::default() {
             writeln!(out, "style\t{}", self.style.encode())?;
         }
+        if self.custom != CustomTheme::default() {
+            writeln!(out, "custom\t{}", self.custom.encode())?;
+        }
         if self.home != HomeLayout::default() {
             write!(out, "home\t{}", self.home.open_on_start)?;
             for &(block, shown) in self.home.blocks() {
@@ -460,6 +493,7 @@ impl Profile {
             return Err(invalid());
         }
         let mut has_style = false;
+        let mut has_custom = false;
         let mut has_home = false;
         for line in lines {
             let (kind, rest) = line.split_once('\t').ok_or_else(invalid)?;
@@ -509,6 +543,10 @@ impl Profile {
                     if fields.next().is_some() || profile.designs.insert(id, design).is_some() {
                         return Err(invalid());
                     }
+                }
+                "custom" if !has_custom => {
+                    profile.custom = CustomTheme::decode(rest)?;
+                    has_custom = true;
                 }
                 "style" if !has_style => {
                     profile.style = Style::parse(rest)?;
@@ -906,6 +944,41 @@ mod tests {
         profile.layout = 4;
         assert!(profile.save(&fixture.path()).is_err());
         assert_eq!(Profile::load(&fixture.path()).unwrap().layout, 3);
+    }
+
+    #[test]
+    fn portable_theme_roundtrips_across_profiles_and_never_exports_private_fields() {
+        let f = Fixture::new();
+        let path = f.path().with_file_name("theme.txt");
+        let mut p = Profile {
+            custom: CustomTheme::from_fields("Segoe UI Semibold", "#99DDAA", "#111827").unwrap(),
+            wallpaper: "private_image".into(),
+            brand: "private_name".into(),
+            ..Default::default()
+        };
+        p.set_note(123, "private_note");
+        p.save(&f.path()).unwrap();
+        assert_eq!(Profile::load(&f.path()).unwrap(), p);
+        let preset = p.preset();
+        assert_eq!(preset.export_next(&path).unwrap(), path);
+        assert_eq!(ThemePreset::import(&path).unwrap(), preset);
+        assert!(!fs::read_to_string(&path).unwrap().contains("private"));
+        let next = Profile::default().preset().export_next(&path).unwrap();
+        assert_eq!(next, path.with_file_name("theme-2.txt"));
+        assert_eq!(ThemePreset::import(&path).unwrap(), preset);
+        assert_eq!(
+            ThemePreset::import(&next).unwrap(),
+            Profile::default().preset()
+        );
+        for invalid in [
+            "RustSteamTheme/2\t1\t1\t2\t1\t1\t1\tC:\\Font\t#FFCCAA\t#19181A",
+            "RustSteamTheme/2\t1\t1\t2\t1\t1\t1\tFont\t#000000\t#19181A",
+            "RustSteamTheme/2\t1\t1\t2\t1\t1\t1\tFont\t#FFCCAA\t#eeeeee",
+            "RustSteamTheme/2\t1\t1\t2\t1\t1\t1\tFont\t#FFCCAA\t#19181A\textra",
+        ] {
+            fs::write(&next, invalid).unwrap();
+            assert!(ThemePreset::import(&next).is_err());
+        }
     }
 
     #[test]
