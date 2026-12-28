@@ -21,12 +21,10 @@ component BlockIcon inherits Rectangle {
     in property <HomeKind> kind;
     height: 36px;
     width: 36px;
-    border-radius: 10px;
-    background: Theme.accent.with-alpha(0.1);
     Image {
-        width: 19px;
-        height: 19px;
-        colorize: Theme.accent;
+        width: 21px;
+        height: 21px;
+        colorize: root.kind == HomeKind.notes ? Theme.accent : Theme.muted;
         source: root.kind == HomeKind.recent ? @image-url("icons/clock.svg")
             : root.kind == HomeKind.downloads ? @image-url("icons/download.svg")
             : root.kind == HomeKind.friends ? @image-url("icons/friends.svg")
@@ -40,10 +38,14 @@ component Panel inherits Rectangle {
     in property <string> subtitle;
     in property <string> button;
     callback clicked;
-    background: Theme.panel;
-    border-radius: 14px;
+    Rectangle {
+        x: 8px; y: parent.height - 1px;
+        width: parent.width - 16px; height: 1px;
+        background: Theme.line.with-alpha(0.75);
+    }
     VerticalLayout {
-        padding: 16px;
+        padding-left: 8px; padding-right: 8px;
+        padding-top: 16px; padding-bottom: 16px;
         spacing: 10px;
         HorizontalLayout {
             spacing: 14px;
@@ -63,6 +65,8 @@ component Panel inherits Rectangle {
             }
             if root.button != "" : Action {
                 label: root.button;
+                tab: true;
+                icon-color: self.hovered ? Theme.accent : Theme.muted;
                 icon: @image-url("icons/right.svg");
                 clicked => { root.clicked(); }
             }
@@ -228,8 +232,8 @@ export component HomePage inherits Rectangle {
                     clicked => { root.library(); }
                     for note in root.data.notes : Rectangle {
                         height: 40px;
-                        border-radius: 8px;
-                        background: hit.has-hover ? Theme.raised : Theme.sidebar;
+                        border-radius: 6px;
+                        background: hit.has-hover ? Theme.raised : Theme.panel;
                         hit := TouchArea { mouse-cursor: pointer; clicked => { root.details(note.app-id); } }
                         HorizontalLayout {
                             padding-left: 12px; padding-right: 4px;

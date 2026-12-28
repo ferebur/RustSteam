@@ -68,8 +68,7 @@ export component ThemeEditor inherits Rectangle {
                 }
             }
             Rectangle {
-                vertical-stretch: 1;
-                min-height: 62px;
+                height: root.compact ? 62px : 101px;
                 background: root.sample-canvas;
                 border-width: 1px;
                 border-color: Theme.line;

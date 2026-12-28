@@ -167,6 +167,24 @@ pub fn run() -> Result<(), slint::PlatformError> {
 
 type SharedLibrary = Arc<Mutex<Catalog>>;
 
+/// A different running title is not confirmation of this request. Expiry
+/// means the client did not see the expected ID, not that the game crashed.
+fn observe_launch(app: &AppWindow, current: Option<u32>, polled: bool) {
+    let requested = app.get_expected_launch() as u32;
+    if requested == 0 {
+        return;
+    }
+    if current == Some(requested) {
+        app.set_expected_launch(0);
+        app.set_launch_checks(0);
+    } else if polled && app.get_launch_checks() == 0 {
+        app.set_expected_launch(0);
+        app.set_status_hint(
+            "Steam пока не подтвердил запуск игры. Проверьте сообщения в окне Steam.".into(),
+        );
+    }
+}
+
 fn select_section(app: &AppWindow, section: Section) {
     if app.get_active_section() == section {
         return;
@@ -277,12 +295,16 @@ fn wire_commands(app: &AppWindow, library: &SharedLibrary) {
         let ui = app.as_weak();
         let games = shared.clone();
         let previous = lock_games(&games).running;
+        let requested = app.get_expected_launch();
         if let Err(err) = std::thread::Builder::new()
             .name("game-status".into())
             .spawn(move || {
                 let current = running_app_id();
                 let _ = ui.upgrade_in_event_loop(move |app| {
                     app.set_checking_status(false);
+                    if app.get_expected_launch() == requested {
+                        observe_launch(&app, current, true);
+                    }
                     // A full scan updates last played, badges and streaks only on transitions.
                     if current != previous
                         && !app.get_library_busy()
@@ -669,9 +691,7 @@ fn refresh_library(
                         .iter()
                         .any(|game| Some(game.app_id) == running_app_id);
                     app.set_steam_game_running(running);
-                    if running {
-                        app.set_launch_checks(0);
-                    }
+                    observe_launch(&app, running_app_id, false);
                     app.set_pending_updates(i32::try_from(pending).unwrap_or(i32::MAX));
                     app.set_steam_root_text(path_text(folders.steam_root.as_deref()));
                     match folders.warning {
@@ -844,6 +864,8 @@ fn format_size(bytes: u64) -> String {
         format!("{:.1} GB", bytes as f64 / GB as f64)
     } else if bytes >= BYTES_PER_MB {
         format!("{} MB", bytes / BYTES_PER_MB)
+    } else if (1..1024).contains(&bytes) {
+        format!("{bytes} B")
     } else {
         format!("{} KB", bytes / 1_024)
     }
@@ -866,6 +888,7 @@ mod tests {
     #[test]
     fn formats_sizes() {
         assert_eq!(format_size(0), "0 KB");
+        assert_eq!(format_size(13), "13 B");
         assert_eq!(format_size(2_048), "2 KB");
         assert_eq!(format_size(BYTES_PER_MB), "1 MB");
         assert_eq!(format_size(512 * BYTES_PER_MB), "512 MB");

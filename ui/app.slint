@@ -175,6 +175,7 @@ export component AppWindow inherits Window {
     in property <bool> window-focused;
     in property <bool> steam-game-running;
     in-out property <int> launch-checks;
+    in-out property <int> expected-launch;
     in-out property <bool> checking-status;
     callback check-running;
     private property <bool> watching-game: root.window-focused && !root.minimized

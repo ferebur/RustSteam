@@ -59,7 +59,11 @@ export component Appearance inherits Rectangle {
             height: 36px;
             spacing: 8px;
             cross-axis-alignment: center;
-            Text { text: "Тема"; font-size: Theme.body-size; color: Theme.text; horizontal-stretch: 1; }
+            Text { text: Theme.custom-canvas == transparent ? "Тема" : "Своя тема"; font-size: Theme.body-size; color: Theme.text; horizontal-stretch: 1; }
+            if Theme.custom-canvas != transparent : Rectangle {
+                width: 22px; height: 22px; border-radius: 6px;
+                background: Theme.canvas; border-width: 1px; border-color: Theme.muted;
+            }
             for name[i] in ["Графит", "Полночь", "Чёрная"] : Action {
                 label: name;
                 active: Theme.custom-canvas == transparent && Theme.palette-index == i;
@@ -70,7 +74,11 @@ export component Appearance inherits Rectangle {
             height: 36px;
             spacing: 10px;
             cross-axis-alignment: center;
-            Text { text: "Цвет акцента"; font-size: Theme.body-size; color: Theme.text; horizontal-stretch: 1; }
+            Text { text: Theme.custom-accent == transparent ? "Цвет акцента" : "Свой акцент"; font-size: Theme.body-size; color: Theme.text; horizontal-stretch: 1; }
+            if Theme.custom-accent != transparent : Rectangle {
+                width: 26px; height: 26px; border-radius: 13px; background: Theme.accent;
+                Image { width: 17px; height: 17px; source: @image-url("icons/check.svg"); colorize: #121317; }
+            }
             for name[i] in ["Мандарин", "Небо", "Мята", "Лаванда", "Роза", "Мёд"] : Rectangle {
                 height: 34px;
                 width: 34px;

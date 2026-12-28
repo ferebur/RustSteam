@@ -50,6 +50,7 @@ export component Action inherits Rectangle {
     in property <color> icon-color: root.ink;
     out property <bool> hovered: touch.has-hover;
     in property <bool> tab;
+    in property <bool> underline;
     in property <bool> active;
     in property <bool> enabled: true;
     callback clicked;
@@ -64,7 +65,7 @@ export component Action inherits Rectangle {
         : root.tab || root.primary || root.green || root.glass ? transparent : Theme.line;
     background: root.green ? (touch.pressed ? #39b877 : touch.has-hover ? #81e7ac : #58d690)
         : root.primary ? (touch.pressed ? Theme.accent.darker(15%) : touch.has-hover ? Theme.accent.brighter(12%) : Theme.accent)
-        : touch.pressed ? Theme.line : root.active ? Theme.accent.with-alpha(0.13)
+        : touch.pressed ? Theme.line : root.active && !root.underline ? Theme.accent.with-alpha(0.13)
         : root.glass ? (touch.has-hover ? #343440e0 : #0d101bb5)
         : touch.has-hover ? Theme.raised : root.tab ? transparent : Theme.panel;
     animate background { duration: 100ms; enabled: !Theme.reduced-motion; }
@@ -75,6 +76,11 @@ export component Action inherits Rectangle {
     Tooltip { text: @markdown("\{root.square ? root.description : ""}"); }
     accessible-action-default => { if root.enabled { root.clicked(); } }
 
+    if root.underline && root.active : Rectangle {
+        x: 12px; y: parent.height - self.height;
+        width: parent.width - 24px; height: 2px;
+        background: Theme.accent;
+    }
     inner := HorizontalLayout {
         alignment: center;
         cross-axis-alignment: center;

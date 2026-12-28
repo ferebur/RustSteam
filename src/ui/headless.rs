@@ -177,6 +177,13 @@ fn card_hover_keeps_clicks_and_neighbours_stable(window: &MinimalSoftwareWindow)
         );
     }
 
+    let neutral = hover_frame(window, 100., 50.);
+    for (x, id) in [(294usize, 1), (1110, 4)] {
+        let lifted = hover_frame(window, x as f32, 395.);
+        assert_ne!(pixel(&neutral, x, 305), pixel(&lifted, x, 305));
+        click(window, x as f32, 395.);
+        assert_eq!(selected.try_recv().unwrap(), id);
+    }
     app.set_reduced_motion(true);
     let idle = hover_frame(window, 100., 50.);
     let hovered = hover_frame(window, 580., 365.);
@@ -310,6 +317,20 @@ fn library_clicks_keyboard_and_saved_profile() {
     app.set_game_index(0);
     draw(&window);
     exercise_navigation(&app, &window);
+    // Synthetic launch state only. A pending ASTRONEER request cannot be
+    // confirmed by a different game's RunningAppID or a successful URL handoff.
+    app.set_expected_launch(361420);
+    app.set_launch_checks(15);
+    observe_launch(&app, Some(440), false);
+    assert_eq!(app.get_launch_checks(), 15);
+    observe_launch(&app, Some(361420), true);
+    assert_eq!(app.get_expected_launch(), 0);
+    assert_eq!(app.get_launch_checks(), 0);
+    app.set_expected_launch(361420);
+    observe_launch(&app, None, true);
+    assert_eq!(app.get_expected_launch(), 0);
+    assert!(app.get_status_hint().contains("не подтвердил"));
+    app.set_status_hint(Default::default());
     // Switching away and back twice must still recheck a running game.
     let (checks, observed) = channel();
     app.on_check_running(move || checks.send(()).unwrap());
@@ -793,6 +814,14 @@ fn storage_workflow(window: &MinimalSoftwareWindow, events: &Receiver<Event>) {
     let app = AppWindow::new().unwrap();
     let writer = personal::wire(&app, &shared, profile.clone()).unwrap();
     app.on_game_clicked(|_| panic!("storage must never launch a game"));
+    app.global::<Art>().on_lookup(|id| {
+        if id != 1 {
+            return Default::default();
+        }
+        let mut pixels = SharedPixelBuffer::<Rgb8Pixel>::new(12, 16);
+        pixels.make_mut_slice().fill(Rgb8Pixel::new(18, 142, 255));
+        slint::Image::from_rgb8(pixels)
+    });
     app.set_editable(true);
     app.set_settings_busy(false);
     app.set_active_section(Section::Storage);
@@ -873,6 +902,13 @@ fn storage_workflow(window: &MinimalSoftwareWindow, events: &Receiver<Event>) {
             .filter(|&(row, col)| pixel(&before, col, row) != pixel(&tip, col, row))
             .count();
         assert!(changed > 5000, "missing long-press preview: {changed}");
+        if x < 500. {
+            assert_eq!(
+                pixel(&tip, 266, y + 52),
+                [18, 142, 255],
+                "preview must display cover art"
+            );
+        }
         window.dispatch_event(WindowEvent::PointerReleased { position, button });
         draw(window);
         assert!(received.try_recv().is_err(), "a hold also opened details");

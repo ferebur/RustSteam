@@ -291,7 +291,10 @@ pub(super) fn wire(
         let ui = app.as_weak();
         super::dispatch(&app, move || {
             ruststeam::steam::launch::launch(id).map_err(|e| e.to_string())?;
-            let _ = ui.upgrade_in_event_loop(|app| app.set_launch_checks(15));
+            let _ = ui.upgrade_in_event_loop(move |app| {
+                app.set_expected_launch(id as i32);
+                app.set_launch_checks(15);
+            });
             Ok("Запрос на запуск передан Windows.")
         });
     });

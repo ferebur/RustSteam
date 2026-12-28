@@ -185,6 +185,8 @@ export component StoragePage inherits Rectangle {
     private property <StorageGroup> group: root.groups[root.selected];
     private property <bool> compact: root.height < 370px;
     private property <bool> review: root.found.length > 0;
+    private property <string> context: root.group.path;
+    changed context => { root.held = -1; }
     private property <int> sort-mode;
     private property <int> held: -1;
     private property <bool> long-press;
@@ -194,9 +196,7 @@ export component StoragePage inherits Rectangle {
     private property <float> bubble-opacity: root.held >= 0 && root.long-press ? 1 : 0;
     animate bubble-opacity { duration: 140ms; easing: ease-out; enabled: !Theme.reduced-motion; }
     changed selected => { root.held = -1; }
-    changed review => {
-        if root.groups.length > 0 { root.held = -1; }
-    }
+    changed review => { root.held = -1; }
     vertical-stretch: 1;
     Timer {
         interval: 360ms;
@@ -410,6 +410,7 @@ export component StoragePage inherits Rectangle {
                 for label[i] in (root.width < 660px ? ["Крупные", "Мелкие", "А – Я"] : ["Сначала крупные", "Сначала мелкие", "По названию"]) : Action {
                     label: label;
                     tab: true;
+                    underline: true;
                     active: root.sort-mode == i;
                     clicked => {
                         root.sort-mode = i;

@@ -225,6 +225,9 @@ struct Markers {
     renpy: bool,
     game: bool,
     game_maker: bool,
+    monogame: bool,
+    rpg_config: bool,
+    rpg_archive: bool,
     nw: bool,
     www: bool,
     unreal: bool,
@@ -249,6 +252,9 @@ impl Markers {
         } else {
             match name {
                 "data.win" => self.game_maker = true,
+                "monogame.framework.dll" | "fna.dll" => self.monogame = true,
+                "game.ini" => self.rpg_config = true,
+                "game.rgssad" | "game.rgss2a" | "game.rgss3a" => self.rpg_archive = true,
                 "nw.dll" => self.nw = true,
                 "steam_api.dll" | "steam_api64.dll" => self.steam = true,
                 _ if name.starts_with("goggame-") && name.ends_with(".info") => self.gog = true,
@@ -272,7 +278,9 @@ impl Markers {
             Some((9, "Unreal Engine"))
         } else if self.renpy && self.game && !stem.ends_with("-32") {
             Some((8, "Ren’Py"))
-        } else if self.nw && self.www && stem == "game" {
+        } else if self.monogame && (single || same) {
+            Some((8, "MonoGame / FNA"))
+        } else if (self.nw && self.www || self.rpg_config && self.rpg_archive) && stem == "game" {
             Some((8, "RPG Maker"))
         } else if self.game_maker {
             Some((7, "GameMaker"))
@@ -365,6 +373,13 @@ fn scan_tree(
     };
     search.visit(root, 0)?;
     search.check_cancel()?;
+    // Filter only after sizing nested installations. An already added subgame
+    // still owns its files and must not inflate its parent's storage segment.
+    search
+        .report
+        .games
+        .retain(|game| !search.known.contains(&path_key(&game.path)));
+    search.report.progress.matches = search.report.games.len();
     search
         .report
         .games
@@ -472,33 +487,37 @@ impl<F: FnMut(Progress)> Search<'_, F> {
             let nested = &self.report.games[before..];
             if markers.unreal && nested.iter().all(|g| g.evidence == "Unreal Engine") {
                 // Keep the packaged launcher, not another copy in Binaries/Win64.
+                self.report.progress.matches -= nested
+                    .iter()
+                    .filter(|game| !self.known.contains(&path_key(&game.path)))
+                    .count();
                 self.report.games.truncate(before);
             }
             if !self.known.contains(&path_key(&path)) {
-                let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-                let title = if stem.eq_ignore_ascii_case("game") {
-                    dir.file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned()
-                } else {
-                    stem.trim_end_matches("-Win64-Shipping")
-                        .trim_end_matches("-Win32-Shipping")
-                        .to_owned()
-                };
-                // Individually detected subgames have their own segments.
-                let own_bytes = self.report.games[before..]
-                    .iter()
-                    .fold(bytes, |sum, g| sum.saturating_sub(g.bytes));
-                self.report.games.push(Candidate {
-                    title,
-                    path,
-                    evidence,
-                    bytes: own_bytes,
-                    fingerprint,
-                });
+                self.report.progress.matches += 1;
             }
-            self.report.progress.matches = self.report.games.len();
+            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+            let title = if stem.eq_ignore_ascii_case("game") {
+                dir.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
+            } else {
+                stem.trim_end_matches("-Win64-Shipping")
+                    .trim_end_matches("-Win32-Shipping")
+                    .to_owned()
+            };
+            // Individually detected subgames have their own segments.
+            let own_bytes = self.report.games[before..]
+                .iter()
+                .fold(bytes, |sum, g| sum.saturating_sub(g.bytes));
+            self.report.games.push(Candidate {
+                title,
+                path,
+                evidence,
+                bytes: own_bytes,
+                fingerprint,
+            });
         }
         Ok(bytes)
     }
@@ -665,10 +684,50 @@ mod tests {
         let report = f.scan(&[]);
         assert_eq!(report.games.len(), 2);
         assert_eq!(report.games[1].title, "Observer");
+        let rescan = f.scan(std::slice::from_ref(&report.games[1].path));
+        assert_eq!(rescan.progress.matches, 1);
+        assert_eq!(rescan.games[0].bytes, report.games[0].bytes);
         assert_eq!(
             report.games.iter().map(|g| g.bytes).sum::<u64>(),
             6 * b"synthetic data only".len() as u64
         );
+    }
+
+    #[test]
+    fn rpg_and_framework_signals_need_an_eligible_executable() {
+        let f = Fixture::new("frameworks");
+        f.add(&[
+            "Card/Card.exe",
+            "Card/FNA.dll",
+            "Castle/Game.exe",
+            "Castle/Game.ini",
+            "Castle/Game.rgss3a",
+            "Unknown/Game.exe",
+            "Unknown/Game.ini",
+            "Broken/Installer.exe",
+            "Broken/Monogame.Framework.dll",
+            "Village/Game.exe",
+            "Village/nw.dll",
+            "Village/www/data",
+        ]);
+        let games = f.scan(&[]).games;
+        let names: Vec<_> = games.iter().map(|g| g.title.as_str()).collect();
+        assert_eq!(names, ["Card", "Castle", "Village"]);
+    }
+
+    #[test]
+    fn disappearing_subdirectory_is_counted_but_does_not_abort_the_scan() {
+        let f = Fixture::new("disappeared");
+        let mut search = Search {
+            known: HashSet::new(),
+            cancelled: &AtomicBool::new(false),
+            notify: |_| {},
+            updated: Instant::now(),
+            report: Report::default(),
+        };
+        assert_eq!(search.visit(&f.0.join("Gone"), 1).unwrap(), 0);
+        assert_eq!(search.report.progress.skipped, 1);
+        assert!(search.report.games.is_empty());
     }
 
     #[test]
