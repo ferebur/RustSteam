@@ -74,6 +74,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     });
     backend.select()?;
     let app = AppWindow::new()?;
+    app.set_qa_profile(cfg!(feature = "qa-profile"));
     crate::chat::wire(&app);
     controller::wire(&app);
     dialog::wire(&app);
@@ -545,16 +546,16 @@ fn lock_settings(settings: &Mutex<Settings>) -> std::sync::MutexGuard<'_, Settin
     settings.lock().unwrap_or_else(|err| err.into_inner())
 }
 
-/// Path of the settings file: `%APPDATA%\RustSteam\settings.ini`, with a
-/// fallback to the temp directory when `APPDATA` is not set so the app keeps
-/// working (without persistence) in exotic environments.
+/// A missing profile root must not prevent the window from opening.
 fn settings_file_path() -> PathBuf {
-    match std::env::var_os("APPDATA").filter(|value| !value.is_empty()) {
-        Some(appdata) => PathBuf::from(appdata)
-            .join("RustSteam")
-            .join("settings.ini"),
-        None => std::env::temp_dir().join("RustSteam").join("settings.ini"),
-    }
+    Settings::default_path().unwrap_or_else(|_| {
+        let folder = if cfg!(feature = "qa-profile") {
+            "RustSteam-QA"
+        } else {
+            "RustSteam"
+        };
+        std::env::temp_dir().join(folder).join("settings.ini")
+    })
 }
 
 /// Use up to two Unicode initials without allocating an uppercase title.

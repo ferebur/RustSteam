@@ -31,8 +31,7 @@ pub fn log_path_in(appdata: &Path) -> PathBuf {
 ///
 /// `None` when `APPDATA` is not set; the app then simply does not log.
 pub fn default_log_path() -> Option<PathBuf> {
-    let appdata = std::env::var_os("APPDATA").filter(|value| !value.is_empty())?;
-    Some(log_path_in(Path::new(&appdata)))
+    Some(crate::data::profile_folder()?.join(LOG_FILE_NAME))
 }
 
 /// Formats one log line: `<unix seconds> <message>` followed by a newline.

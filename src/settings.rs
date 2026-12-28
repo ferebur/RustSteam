@@ -87,22 +87,11 @@ impl Settings {
         path.is_dir() && path.join("steamapps").is_dir()
     }
 
-    /// Default location of the settings file: `%APPDATA%\RustSteam\settings.ini`.
-    ///
-    /// Fails when the `APPDATA` environment variable is missing, which on
-    /// Windows should never happen.
+    /// Use the roaming profile normally, and a sibling folder for QA.
     pub fn default_path() -> io::Result<PathBuf> {
-        let appdata = std::env::var_os("APPDATA")
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "APPDATA environment variable is not set",
-                )
-            })?;
-        Ok(PathBuf::from(appdata)
-            .join("RustSteam")
-            .join("settings.ini"))
+        crate::data::profile_folder()
+            .map(|dir| dir.join("settings.ini"))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No client data folder"))
     }
 }
 

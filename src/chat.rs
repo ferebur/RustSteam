@@ -119,12 +119,7 @@ fn open_chat(
     parent: &slint::winit_030::winit::window::Window,
     app: &AppWindow,
 ) -> Result<Chat, String> {
-    let local = std::env::var_os("LOCALAPPDATA")
-        .filter(|value| !value.is_empty())
-        .ok_or("LOCALAPPDATA is missing")?;
-    let profile = std::path::PathBuf::from(local)
-        .join("RustSteam")
-        .join("SteamChat");
+    let profile = ruststeam::data::chat_folder().ok_or("No chat data folder")?;
     match build_chat(parent, app, profile, false) {
         Ok(view) => Ok(view),
         Err(first) => {

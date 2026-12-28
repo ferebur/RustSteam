@@ -136,7 +136,8 @@ component PathEditor inherits Rectangle {
 }
 
 export component AppWindow inherits Window {
-    title: root.brand-name == "" ? "RustSteam" : root.brand-name + " · RustSteam";
+    in property <bool> qa-profile;
+    title: (root.brand-name == "" ? "RustSteam" : root.brand-name + " · RustSteam") + (root.qa-profile ? " · QA" : "");
     min-width: 780px;
     min-height: 360px;
     preferred-width: 1220px;
