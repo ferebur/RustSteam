@@ -1,3 +1,5 @@
+import { FriendsPane, FriendRow } from "friends.slint";
+export { FriendRow }
 import { LineEdit, ListView, ScrollView } from "std-widgets.slint";
 import { Action, EmptyState, GlassRim, GlassSurface, Hint, Theme, NavItem, Toggle } from "controls.slint";
 import { Cover, Art, GameEntry, GameStatus } from "games.slint";
@@ -275,6 +277,12 @@ export component AppWindow inherits Window {
     in property <string> brand-name;
     in property <string> brand-icon;
     in-out property <bool> friends-open;
+    in-out property <[FriendRow]> friend-rows;
+    in-out property <bool> friends-loading;
+    in-out property <string> friends-feedback;
+    callback load-friends(string, string);
+    callback friend-profile(string);
+    callback forget-friends;
     private property <bool> friends-expanded;
     callback nav-clicked(Section);
     callback rebuild;
@@ -301,7 +309,7 @@ export component AppWindow inherits Window {
     }
     changed friends-open => {
         if root.friends-open { drawer-keys.focus(); }
-        else { shortcuts.focus(); }
+        else { root.forget-friends(); shortcuts.focus(); }
     }
     changed minimized => {
         if !root.minimized && root.active-section != Section.settings { root.nav-clicked(root.active-section); }
@@ -1135,11 +1143,15 @@ export component AppWindow inherits Window {
                         clicked => { root.friends_open = false; }
                     }
                 }
-                EmptyState {
+                if root.friends-open : FriendsPane {
                     y: toolbar.height;
                     height: parent.height - self.y;
-                    icon: @image-url("icons/friends.svg");
-                    message: "Список друзей недоступен. Вход в клиент Steam не даёт RustSteam доступа к друзьям и переписке. Для списка требуется доступ к Steamworks API.";
+                    width: parent.width;
+                    rows: root.friend-rows;
+                    loading: root.friends-loading;
+                    feedback: root.friends-feedback;
+                    load(id,key) => { root.load-friends(id,key); }
+                    profile(id) => { root.friend-profile(id); }
                 }
             }
         }

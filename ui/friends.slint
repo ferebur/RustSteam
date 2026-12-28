@@ -1,0 +1,40 @@
+import { LineEdit, ListView } from "std-widgets.slint";
+import { Action, Theme } from "controls.slint";
+
+export struct FriendRow { id: string, name: string, status: string, portrait: image, has-portrait: bool }
+export component FriendsPane inherits Rectangle {
+    in property <[FriendRow]> rows;
+    in property <bool> loading;
+    in property <string> feedback;
+    callback load(string, string);
+    callback profile(string);
+    VerticalLayout {
+        padding: 12px; spacing: 6px;
+        Text { text: "Список из Steam"; color: Theme.text; font-weight: 700; }
+        Text { text: "Введи свой SteamID64 и личный Web API key. При загрузке ключ отправляется только Valve и не сохраняется в RustSteam. Нужен доступный список друзей."; wrap: word-wrap; color: Theme.muted; font-size: 12px; }
+        steam-id := LineEdit { accessible-label: "Твой SteamID64"; placeholder-text: "SteamID64 (17 цифр)"; enabled: !root.loading; }
+        api-key := LineEdit { accessible-label: "Личный ключ Steam Web API"; placeholder-text: "Личный Steam Web API key"; input-type: password; enabled: !root.loading; }
+        Action {
+            label: "Загрузить друзей"; enabled: !root.loading;
+            clicked => { root.load(steam-id.text, api-key.text); api-key.text = ""; }
+        }
+        Text { text: root.feedback; wrap: word-wrap; color: Theme.text; font-size: 13px; }
+        Text { text: "Нажми «Профиль» для загрузки открытых имени, статуса и аватара. Переписка остаётся в клиенте Steam."; wrap: word-wrap; color: Theme.muted; font-size: 12px; }
+        ListView {
+            for row in root.rows: Rectangle {
+                height: 62px;
+                Rectangle { height: parent.height - 3px; background: Theme.sidebar; border-radius: 7px; }
+                HorizontalLayout {
+                    padding: 5px; spacing: 6px; alignment: stretch; cross-axis-alignment: center;
+                    Image { width: 32px; height: 32px; source: row.has-portrait ? row.portrait : @image-url("icons/friends.svg"); image-fit: contain; }
+                    VerticalLayout {
+                        alignment: center; horizontal-stretch: 1;
+                        Text { text: row.name == "" ? row.id : row.name; color: Theme.text; overflow: elide; }
+                        Text { text: row.status; color: Theme.muted; font-size: 11px; overflow: elide; }
+                    }
+                    Action { label: "Профиль"; enabled: !root.loading; clicked => { root.profile(row.id); } }
+                }
+            }
+        }
+    }
+}

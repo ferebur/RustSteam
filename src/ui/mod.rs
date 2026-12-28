@@ -11,6 +11,7 @@ mod catalog;
 mod controller;
 mod covers;
 mod dialog;
+mod friends;
 #[cfg(test)]
 mod headless;
 mod personal;
@@ -76,6 +77,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     app.set_glass_blur_supported(gpu);
     controller::wire(&app);
     dialog::wire(&app);
+    friends::wire(&app);
 
     let settings = Arc::new(Mutex::new(Settings::default()));
     let all_games = SharedLibrary::default();

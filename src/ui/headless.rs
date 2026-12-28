@@ -833,6 +833,36 @@ fn library_clicks_keyboard_and_saved_profile() {
     key(&window, "chat");
     key(&window, Key::Return);
     assert!(app.get_friends_open());
+    // Actual command palette -> native Friends drawer -> production callbacks.
+    // The transport is synthetic; no API key or real account leaves this process.
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let record = calls.clone();
+    friends::wire_with(
+        &app,
+        Arc::new(move |request| {
+            use std::sync::atomic::Ordering;
+            record.fetch_add(1, Ordering::Relaxed);
+            if request.starts_with("LIST\n") {
+                Ok("76561197960265742\n".into())
+            } else {
+                Ok("P|54657374|online|".into())
+            }
+        }),
+    );
+    app.invoke_load_friends("bad".into(), "".into());
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+    app.invoke_load_friends("76561197960265743".into(), "a".repeat(32).into());
+    while app.get_friends_loading() {
+        events.recv_timeout(Duration::from_secs(5)).unwrap()();
+    }
+    assert_eq!(app.get_friend_rows().row_count(), 1);
+    app.invoke_friend_profile("76561197960265742".into());
+    while app.get_friends_loading() {
+        events.recv_timeout(Duration::from_secs(5)).unwrap()();
+    }
+    assert_eq!(app.get_friend_rows().row_data(0).unwrap().name, "Test");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 2);
+
     key(&window, Key::Escape);
     palette("k");
     key(&window, Key::DownArrow);
