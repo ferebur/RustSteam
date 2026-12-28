@@ -11,6 +11,56 @@ use std::path::{Path, PathBuf};
 /// Key of the Steam path override in the settings file.
 const STEAM_PATH_KEY: &str = "steam_path";
 const GAMES_PATH_KEY: &str = "games_path";
+const CARD_HOVER_KEY: &str = "card_hover";
+const LIQUID_GLASS_KEY: &str = "liquid_glass";
+
+/// Card effects are opt-in and stored separately from the versioned profile.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum CardHover {
+    #[default]
+    None,
+    Lift,
+    Glass,
+    Tilt,
+}
+
+impl CardHover {
+    pub fn from_index(index: i32) -> Self {
+        match index {
+            1 => Self::Lift,
+            2 => Self::Glass,
+            3 => Self::Tilt,
+            _ => Self::None,
+        }
+    }
+
+    pub fn index(self) -> i32 {
+        match self {
+            Self::None => 0,
+            Self::Lift => 1,
+            Self::Glass => 2,
+            Self::Tilt => 3,
+        }
+    }
+
+    fn parse(value: &str) -> Self {
+        match value {
+            "lift" => Self::Lift,
+            "glass" => Self::Glass,
+            "tilt" => Self::Tilt,
+            _ => Self::None,
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Lift => "lift",
+            Self::Glass => "glass",
+            Self::Tilt => "tilt",
+        }
+    }
+}
 
 /// Application settings, loaded from and saved to a settings file.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -20,6 +70,8 @@ pub struct Settings {
     pub steam_path: Option<PathBuf>,
     /// Additional Steam library, its steamapps folder or steamapps\common.
     pub games_path: Option<PathBuf>,
+    pub card_hover: CardHover,
+    pub liquid_glass: bool,
 }
 
 impl Settings {
@@ -48,6 +100,8 @@ impl Settings {
             match key {
                 STEAM_PATH_KEY => settings.steam_path = path(),
                 GAMES_PATH_KEY => settings.games_path = path(),
+                CARD_HOVER_KEY => settings.card_hover = CardHover::parse(value),
+                LIQUID_GLASS_KEY => settings.liquid_glass = value == "true",
                 _ => {}
             }
         }
@@ -73,7 +127,9 @@ impl Settings {
             .unwrap_or(Path::new(""))
             .display();
         let content = format!(
-            "# RustSteam settings, generated automatically.\n{STEAM_PATH_KEY}={steam_path}\n{GAMES_PATH_KEY}={games_path}\n"
+            "# RustSteam settings, generated automatically.\n{STEAM_PATH_KEY}={steam_path}\n{GAMES_PATH_KEY}={games_path}\n{CARD_HOVER_KEY}={}\n{LIQUID_GLASS_KEY}={}\n",
+            self.card_hover.key(),
+            self.liquid_glass
         );
         fs::write(path, content)
     }
@@ -108,7 +164,7 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
-    use super::{Settings, STEAM_PATH_KEY};
+    use super::{CardHover, Settings, STEAM_PATH_KEY};
     use std::fs;
     use std::path::PathBuf;
 
@@ -137,6 +193,40 @@ mod tests {
         settings.games_path = None;
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path).unwrap(), Settings::default());
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn card_hover_preference_survives_saving_steam_paths() {
+        let path = temp_settings_path("card-hover");
+        fs::write(&path, "card_hover=tilt\nsteam_path=C:\\Steam\n").unwrap();
+        let mut settings = Settings::load(&path).unwrap();
+        assert_eq!(settings.card_hover, CardHover::Tilt);
+        settings.games_path = Some(PathBuf::from(r"D:\Library"));
+        settings.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).unwrap(), settings);
+        assert!(fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .any(|line| line == "card_hover=tilt"));
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn card_hover_round_trips_and_ignores_future_values() {
+        let path = temp_settings_path("hover-modes");
+        for index in 0..=3 {
+            let settings = Settings {
+                card_hover: CardHover::from_index(index),
+                liquid_glass: index % 2 == 1,
+                ..Settings::default()
+            };
+            settings.save(&path).unwrap();
+            assert_eq!(Settings::load(&path).unwrap(), settings);
+            assert_eq!(settings.card_hover.index(), index);
+        }
+        fs::write(&path, "card_hover=unknown\n").unwrap();
+        assert_eq!(Settings::load(&path).unwrap().card_hover, CardHover::None);
         let _ = fs::remove_file(&path);
     }
 

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::mpsc;
 
-use ruststeam::steam::artwork::{custom, load, Kind};
+use ruststeam::steam::artwork::{custom, load_illustrated, Kind};
 use slint::{ComponentHandle, Image, Rgb8Pixel, SharedPixelBuffer};
 
 use super::{AppWindow, Art};
@@ -44,21 +44,6 @@ impl Cache {
         self.images.push_front(item);
         Some(image)
     }
-}
-
-// Some utilities ship a solid-color hero intended for a separate logo layer.
-// Let the illustrated fallback show through those empty backgrounds.
-fn has_detail(pixels: &image::RgbImage) -> bool {
-    let Some(first) = pixels.pixels().next() else {
-        return false;
-    };
-    pixels.pixels().step_by(97).any(|pixel| {
-        pixel
-            .0
-            .into_iter()
-            .zip(first.0)
-            .any(|(a, b)| a.abs_diff(b) > 18)
-    })
 }
 
 struct Request {
@@ -117,8 +102,7 @@ pub(super) fn wire(
                             if request.root.as_os_str().is_empty() {
                                 return None;
                             }
-                            load(&request.root, id, kind)
-                                .filter(|p| kind != Kind::Hero || has_detail(p))
+                            load_illustrated(&request.root, id, kind)
                         })
                     })
                 };
@@ -232,6 +216,7 @@ pub(super) fn wire(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ruststeam::steam::artwork::has_detail;
     #[test]
     fn solid_hero_uses_the_fallback_but_detailed_art_is_kept() {
         let mut pixels = image::RgbImage::new(220, 100);

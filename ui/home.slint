@@ -1,5 +1,5 @@
 import { ScrollView, ListView } from "std-widgets.slint";
-import { Action, EmptyState, Hint, NavItem, Theme, Toggle } from "controls.slint";
+import { Action, EmptyState, GlassSurface, Hint, NavItem, Theme, Toggle } from "controls.slint";
 import { GameEntry, GameRow, Spotlight } from "games.slint";
 import { Collection, Edit } from "personal.slint";
 
@@ -40,8 +40,10 @@ component Panel inherits Rectangle {
     in property <string> subtitle;
     in property <string> button;
     callback clicked;
-    background: Theme.panel;
+    background: Theme.material-enabled ? transparent : Theme.panel;
     border-radius: 14px;
+    // Repeated content blocks stay cheap; translucent tint, not per-panel blur.
+    if Theme.material-enabled : GlassSurface { tint-alpha: 0.90; radius: 15px; blur-radius: 0px; elevated: false; }
     VerticalLayout {
         padding: 16px;
         spacing: 10px;
@@ -63,6 +65,7 @@ component Panel inherits Rectangle {
             }
             if root.button != "" : Action {
                 label: root.button;
+                liquid-material: true; material-blur: false;
                 icon: @image-url("icons/right.svg");
                 clicked => { root.clicked(); }
             }

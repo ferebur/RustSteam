@@ -48,6 +48,36 @@ impl Kind {
 /// Load a bounded RGB thumbnail, keeping the original aspect ratio. Call on
 /// a worker thread. Cache misses and damaged files are normal during updates.
 pub fn load(steam_root: &Path, app_id: u32, kind: Kind) -> Option<RgbImage> {
+    load_matching(steam_root, app_id, kind, |_| true)
+}
+
+/// A blank Steam hero is intended for a separate logo. Try the next local
+/// header/capsule rather than forcing the generic illustration.
+pub fn load_illustrated(steam_root: &Path, app_id: u32, kind: Kind) -> Option<RgbImage> {
+    load_matching(steam_root, app_id, kind, |pixels| {
+        kind != Kind::Hero || has_detail(pixels)
+    })
+}
+
+pub fn has_detail(pixels: &RgbImage) -> bool {
+    let Some(first) = pixels.pixels().next() else {
+        return false;
+    };
+    pixels.pixels().step_by(97).any(|pixel| {
+        pixel
+            .0
+            .into_iter()
+            .zip(first.0)
+            .any(|(a, b)| a.abs_diff(b) > 18)
+    })
+}
+
+fn load_matching(
+    steam_root: &Path,
+    app_id: u32,
+    kind: Kind,
+    accept: impl Fn(&RgbImage) -> bool,
+) -> Option<RgbImage> {
     let cache = steam_root.join("appcache/librarycache");
     if app_id == 0 || !cache.is_dir() {
         return None;
@@ -57,16 +87,16 @@ pub fn load(steam_root: &Path, app_id: u32, kind: Kind) -> Option<RgbImage> {
     // Steam can leave multiple revisions of the same image in hash folders.
     files.sort_unstable();
     for (_, _, path) in files {
-        if let Some(image) = decode(&path, kind) {
+        if let Some(image) = decode(&path, kind).filter(&accept) {
             return Some(image);
         }
     }
     // Older clients keep every app's images in one directory. Probe only
     // this app's names instead of listing the whole cache for every card.
     kind.names().find_map(|name| {
-        ["jpg", "png"]
-            .into_iter()
-            .find_map(|ext| decode(&cache.join(format!("{app_id}_{name}.{ext}")), kind))
+        ["jpg", "png"].into_iter().find_map(|ext| {
+            decode(&cache.join(format!("{app_id}_{name}.{ext}")), kind).filter(&accept)
+        })
     })
 }
 
@@ -313,6 +343,25 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    #[test]
+    fn bland_hero_does_not_hide_a_detailed_local_header() {
+        let cache = Cache::new("illustration");
+        cache.put("440/aa/library_hero.jpg", 90, 30);
+        let mut header = RgbImage::new(42, 20);
+        for x in 0..21 {
+            for y in 0..20 {
+                header.put_pixel(x, y, image::Rgb([230, 90, 15]));
+            }
+        }
+        header
+            .save(cache.path("440/bb/library_header.png"))
+            .unwrap();
+        let image = super::load_illustrated(&cache.0, 440, Kind::Hero).unwrap();
+        assert_eq!(image.dimensions(), (42, 20));
+        assert_eq!(image.get_pixel(0, 0).0, [230, 90, 15]);
+        assert!(super::load_illustrated(&cache.0, 999, Kind::Hero).is_none());
     }
 
     #[test]

@@ -5,7 +5,10 @@ use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferTyp
 use slint::platform::{
     self, EventLoopProxy, Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
 };
-use slint::{EventLoopError, LogicalPosition, Model, PhysicalSize, Rgb8Pixel, SharedPixelBuffer};
+use slint::{
+    EventLoopError, LogicalPosition, Model, ModelRc, PhysicalSize, Rgb8Pixel, SharedPixelBuffer,
+    VecModel,
+};
 use std::rc::Rc;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Duration;
@@ -61,6 +64,555 @@ fn key(window: &MinimalSoftwareWindow, text: impl Into<slint::SharedString>) {
     window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
     window.dispatch_event(WindowEvent::KeyReleased { text });
     platform::update_timers_and_animations();
+}
+
+#[test]
+#[ignore = "timed UI test: Slint permits one software platform per process; run separately"]
+fn library_streak_motion_stops_without_visible_streaks_or_focus() {
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    let (sender, _events) = channel();
+    platform::set_platform(Box::new(TestPlatform(window.clone(), Proxy(sender)))).unwrap();
+    let app = AppWindow::new().unwrap();
+    let observed = Rc::new(std::cell::Cell::new((0, 0, false)));
+    let trace = observed.clone();
+    app.on_visible_streak(move |games, first, end| {
+        let visible = personal::visible_streak(games, first, end);
+        trace.set((first, end, visible));
+        visible
+    });
+    app.set_settings_busy(false);
+    if let Some(path) = std::env::var_os("RUSTSTEAM_STREAK_DEMO_ART") {
+        let image = slint::Image::load_from_path(&PathBuf::from(path)).unwrap();
+        app.global::<Art>().on_lookup(move |key| {
+            if key.unsigned_abs() == 1 {
+                image.clone()
+            } else {
+                slint::Image::default()
+            }
+        });
+    }
+    app.set_reduced_motion(false);
+    app.set_window_focused(true);
+    let base = GameEntry {
+        app_id: 1,
+        name: "Тест".into(),
+        has_played: true,
+        size_text: "50.4 GB".into(),
+        last_played: "1 мин назад".into(),
+        ..Default::default()
+    };
+    let set = |streak| {
+        let mut game = base.clone();
+        game.streak = streak;
+        app.set_game_entries(ModelRc::new(VecModel::from(vec![game.clone()])));
+        app.set_featured_games(ModelRc::new(VecModel::from(vec![game])));
+    };
+    let sample = || {
+        std::thread::sleep(Duration::from_millis(150));
+        platform::update_timers_and_animations();
+        let mut pixels = SharedPixelBuffer::<Rgb8Pixel>::new(1220, 790);
+        window.draw_if_needed(|r| {
+            r.render(pixels.make_mut_slice(), 1220);
+        })
+    };
+    app.show().unwrap();
+    window.set_size(PhysicalSize::new(1220, 790));
+    window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+    set(0);
+    draw(&window);
+    sample();
+    assert!(!sample(), "no streak must not schedule a frame");
+    set(12);
+    draw(&window);
+    assert!(sample(), "a visible streak should ignite and keep burning");
+    assert!(sample());
+    capture(&window, "streak-active-1220");
+    let mut pixels = SharedPixelBuffer::<Rgb8Pixel>::new(1220, 790);
+    let mut measured = || {
+        let started = std::time::Instant::now();
+        let mut frames = 0;
+        let mut paint_seconds = 0.;
+        while started.elapsed() < Duration::from_millis(1250) {
+            std::thread::sleep(Duration::from_millis(12));
+            platform::update_timers_and_animations();
+            let at = std::time::Instant::now();
+            if window.draw_if_needed(|r| {
+                r.render(pixels.make_mut_slice(), 1220);
+            }) {
+                frames += 1;
+                paint_seconds += at.elapsed().as_secs_f64();
+            }
+        }
+        (frames, paint_seconds * 1000.)
+    };
+    let (frames, paint_ms) = measured();
+    assert!(
+        (2..=12).contains(&frames),
+        "only the low-rate flame clock should drive frames"
+    );
+    println!("visible streak: {frames} frames in 1.25s, total paint {paint_ms:.2} ms");
+    // Isolate focus from the pending layout passes after a resize. Optional
+    // screenshot capture also draws extra frames and must not affect the test.
+    app.set_window_focused(false);
+    draw(&window);
+    sample();
+    assert_eq!(measured().0, 0, "an unfocused window must not animate");
+    app.set_window_focused(true);
+    app.set_reduced_motion(true);
+    draw(&window);
+    sample();
+    assert_eq!(measured().0, 0, "reduced motion must stop the clock");
+    app.set_reduced_motion(false);
+    let long = GameEntry {
+        name: "The Elder Scrolls V: Skyrim Special Edition — Anniversary Edition".into(),
+        status: GameStatus::NeedsUpdate,
+        streak: 12,
+        ..base.clone()
+    };
+    let mut demo = vec![long];
+    demo.extend(
+        ["ASTRONEER", "Cry of Fear", "Dota 2", "Garry's Mod"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| GameEntry {
+                app_id: i as i32 + 2,
+                name: name.into(),
+                streak: 0,
+                ..base.clone()
+            }),
+    );
+    app.set_game_entries(ModelRc::new(VecModel::from(demo.clone())));
+    app.set_featured_games(ModelRc::new(VecModel::from(demo)));
+    window.set_size(PhysicalSize::new(780, 540));
+    draw(&window);
+    capture(&window, "streak-long-780");
+    window.set_size(PhysicalSize::new(1220, 790));
+    set(12);
+    app.set_show_hero(false);
+    app.set_card_hover_index(3);
+    app.set_liquid_glass(true);
+    let games = (0..60)
+        .map(|i| GameEntry {
+            app_id: i + 1,
+            streak: if i == 59 { 12 } else { 0 },
+            ..base.clone()
+        })
+        .collect::<Vec<_>>();
+    app.set_game_entries(ModelRc::new(VecModel::from(games)));
+    app.set_game_index(0);
+    draw(&window);
+    // Creating 60 virtual rows and discarding the carousel can need
+    // multiple layout passes. Compare steady-state frames, and separately
+    // prove that the callback's actual viewport excludes the last game.
+    for _ in 0..4 {
+        sample();
+    }
+    let outside = observed.get();
+    let (quiet, _) = measured();
+    println!(
+        "offscreen streak: range {:?}, {quiet} frames in 1.25s",
+        outside
+    );
+    assert!(
+        !outside.2 && outside.1 <= 59,
+        "unexpected visible range {outside:?}"
+    );
+    assert_eq!(
+        quiet, 0,
+        "a streak outside the viewport must not wake the clock"
+    );
+    app.set_game_index(59);
+    draw(&window);
+    for _ in 0..2 {
+        sample();
+    }
+    let inside = observed.get();
+    let (burning, _) = measured();
+    println!(
+        "scrolled to streak: range {:?}, {burning} frames in 1.25s",
+        inside
+    );
+    assert!(
+        inside.2 && burning >= 2,
+        "the streak should animate when scrolled into view"
+    );
+    app.set_game_index(0);
+    draw(&window);
+    for _ in 0..4 {
+        sample();
+    }
+    let away = observed.get();
+    let (quiet, _) = measured();
+    println!("scrolled away: range {:?}, {quiet} frames in 1.25s", away);
+    assert!(
+        !away.2 && quiet == 0,
+        "scrolling a streak out of view must stop the clock"
+    );
+    app.hide().unwrap();
+}
+
+fn hover_frame(window: &MinimalSoftwareWindow, x: f32, y: f32) -> SharedPixelBuffer<Rgb8Pixel> {
+    window.dispatch_event(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(x, y),
+    });
+    draw(window);
+    std::thread::sleep(Duration::from_millis(235));
+    draw(window)
+}
+
+fn pixel(frame: &SharedPixelBuffer<Rgb8Pixel>, x: usize, y: usize) -> [u8; 3] {
+    let offset = (y * frame.width() as usize + x) * 3;
+    frame.as_bytes()[offset..offset + 3].try_into().unwrap()
+}
+
+fn contrast_ratio(front: [u8; 3], back: [u8; 3]) -> f64 {
+    let luminance = |rgb: [u8; 3]| {
+        let linear = |value: u8| {
+            let srgb = f64::from(value) / 255.0;
+            if srgb <= 0.04045 {
+                srgb / 12.92
+            } else {
+                ((srgb + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(rgb[0]) + 0.7152 * linear(rgb[1]) + 0.0722 * linear(rgb[2])
+    };
+    let a = luminance(front);
+    let b = luminance(back);
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+fn capture_hover(frame: &SharedPixelBuffer<Rgb8Pixel>, name: &str) {
+    if let Some(dir) = std::env::var_os("RUSTSTEAM_HOVER_PREVIEW_DIR") {
+        std::fs::create_dir_all(&dir).unwrap();
+        image::save_buffer(
+            PathBuf::from(dir).join(format!("{name}.png")),
+            frame.as_bytes(),
+            frame.width(),
+            frame.height(),
+            image::ColorType::Rgb8,
+        )
+        .unwrap();
+    }
+}
+
+// Slint installs one process-wide event-loop proxy. Exercise hover on the
+// same headless platform after the existing library regression scenario.
+fn card_hover_keeps_clicks_and_neighbours_stable(window: &MinimalSoftwareWindow) {
+    let app = AppWindow::new().unwrap();
+    let demos = (1..=24)
+        .map(|id| GameEntry {
+            name: match id {
+                1 => "ASTRONEER".into(),
+                2 => "Metro Redux".into(),
+                3 => "People Playground".into(),
+                _ => format!("Demo game {id:02}").into(),
+            },
+            app_id: id,
+            size_text: "15.2 GB".into(),
+            status: GameStatus::Installed,
+            initials: format!("{id:02}").into(),
+            streak: if id == 1 { 14 } else { 0 },
+            has_played: true,
+            last_played: "22 мин назад".into(),
+            ..Default::default()
+        })
+        .collect::<Vec<_>>();
+    app.set_game_entries(slint::ModelRc::new(slint::VecModel::from(demos.clone())));
+    app.set_featured_games(slint::ModelRc::new(slint::VecModel::from(vec![
+        demos[0].clone(),
+        demos[1].clone(),
+    ])));
+    app.set_editable(true);
+    app.set_settings_busy(false);
+    app.set_show_hero(true);
+    app.set_accent_index(2);
+    app.set_palette_index(1);
+    app.show().unwrap();
+    window.set_size(PhysicalSize::new(1220, 790));
+    window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+    let (details, selected) = channel();
+    app.on_details(move |id| details.send(id).unwrap());
+    let (favorites, starred) = channel();
+    let (played, launches) = channel();
+    app.on_game_clicked(move |id| played.send(id).unwrap());
+    app.on_edit(move |action, id, _| {
+        if action == Edit::Favorite {
+            favorites.send(id).unwrap();
+        }
+    });
+
+    for mode in 1..=3 {
+        app.set_card_hover_index(mode);
+        let idle = hover_frame(window, 100., 50.);
+        let hovered = hover_frame(window, 580., 365.);
+        // Fixed inter-card gap at x=474. Enlarging the second card must
+        // cover this point, but cannot move the first card's artwork.
+        assert_ne!(
+            pixel(&idle, 474, 365),
+            pixel(&hovered, 474, 365),
+            "mode {mode} did not lift"
+        );
+        assert_eq!(
+            pixel(&idle, 350, 345),
+            pixel(&hovered, 350, 345),
+            "mode {mode} shifted a neighbour"
+        );
+        capture_hover(&hovered, &format!("hover-{mode}"));
+        click(window, 580., 365.);
+        assert_eq!(selected.try_recv().unwrap(), 2);
+        // A nested favorite control keeps the ancestor's hover active;
+        // clicking it must not also open the card underneath.
+        click(window, 690., 325.);
+        assert_eq!(starred.try_recv().unwrap(), 2);
+        assert!(selected.try_recv().is_err());
+        let nested = hover_frame(window, 690., 325.);
+        assert_ne!(
+            pixel(&idle, 474, 365),
+            pixel(&nested, 474, 365),
+            "nested action lost hover"
+        );
+        click(window, 688., 448.);
+        assert_eq!(launches.try_recv().unwrap(), 2);
+        assert!(selected.try_recv().is_err());
+        let left = hover_frame(window, 100., 50.);
+        assert_eq!(
+            pixel(&idle, 474, 365),
+            pixel(&left, 474, 365),
+            "mode {mode} did not settle"
+        );
+    }
+
+    app.set_reduced_motion(true);
+    let idle = hover_frame(window, 100., 50.);
+    let hovered = hover_frame(window, 580., 365.);
+    assert_eq!(
+        pixel(&idle, 474, 365),
+        pixel(&hovered, 474, 365),
+        "reduced motion must not enlarge cards"
+    );
+    capture_hover(&hovered, "reduced-motion");
+    app.set_reduced_motion(false);
+
+    // Independent material toggle in software mode. Disabling OS
+    // transparency restores the original panel without changing settings.
+    app.set_card_hover_index(0);
+    app.set_liquid_glass(false);
+    let plain = hover_frame(window, 100., 50.);
+    app.set_liquid_glass(true);
+    app.set_transparency_allowed(true);
+    let collapsed = hover_frame(window, 100., 50.);
+    let material = hover_frame(window, 1014., 40.);
+    assert_ne!(
+        pixel(&collapsed, 1128, 25),
+        pixel(&material, 1128, 25),
+        "the glass dice must expand into its label area"
+    );
+    assert_eq!(pixel(&collapsed, 1175, 30), pixel(&material, 1175, 30));
+    capture_hover(&material, "liquid-glass-software");
+    assert_ne!(pixel(&plain, 1128, 25), pixel(&material, 1128, 25));
+    app.set_transparency_allowed(false);
+    let opaque = hover_frame(window, 100., 50.);
+    assert_eq!(pixel(&plain, 1128, 25), pixel(&opaque, 1128, 25));
+
+    app.set_transparency_allowed(true);
+
+    // Broader glass material must visibly change the idle sidebar, selected
+    // item and main action, but never wash out game artwork.
+    let enhanced = hover_frame(window, 100., 50.);
+    capture_hover(&plain, "e-library-off");
+    capture_hover(&enhanced, "e-library-on");
+    for (x, y, surface) in [
+        (65, 450, "sidebar"),
+        (185, 144, "active navigation"),
+        (280, 182, "primary action"),
+    ] {
+        assert_ne!(
+            pixel(&plain, x, y),
+            pixel(&enhanced, x, y),
+            "{surface} did not change"
+        );
+        assert_eq!(
+            pixel(&plain, x, y),
+            pixel(&opaque, x, y),
+            "system transparency disabled did not restore {surface}"
+        );
+    }
+    for (x, y) in [(820, 140), (312, 349), (550, 349)] {
+        assert_eq!(
+            pixel(&plain, x, y),
+            pixel(&enhanced, x, y),
+            "glass changed artwork at ({x}, {y})"
+        );
+    }
+    app.set_reduced_motion(true);
+    let still = hover_frame(window, 100., 50.);
+    assert_eq!(
+        pixel(&enhanced, 65, 450),
+        pixel(&still, 65, 450),
+        "reduced motion should retain static material"
+    );
+    app.set_reduced_motion(false);
+
+    // An opaque synthetic white wallpaper is a demanding contrast case.
+    // The host's wallpaper opacity and material tint are both exercised.
+    let mut white = SharedPixelBuffer::<Rgb8Pixel>::new(1, 1);
+    white.make_mut_slice()[0] = Rgb8Pixel::new(255, 255, 255);
+    app.set_wallpaper_image(slint::Image::from_rgb8(white));
+    let accents = [
+        [255, 148, 92],
+        [130, 191, 255],
+        [97, 224, 176],
+        [190, 155, 255],
+        [255, 142, 172],
+        [251, 212, 111],
+    ];
+    for palette in 0..3 {
+        app.set_palette_index(palette);
+        let mut minima = [f64::INFINITY; 4];
+        for (accent, rgb) in accents.into_iter().enumerate() {
+            app.set_accent_index(accent as i32);
+            let frame = hover_frame(window, 100., 50.);
+            let nav = contrast_ratio([213, 220, 231], pixel(&frame, 65, 450))
+                .min(contrast_ratio([213, 220, 231], pixel(&frame, 180, 40)));
+            let selected = contrast_ratio([245, 246, 250], pixel(&frame, 185, 144));
+            let indicator = contrast_ratio(rgb, pixel(&frame, 185, 144));
+            let primary = contrast_ratio([16, 18, 24], pixel(&frame, 280, 182))
+                .min(contrast_ratio([16, 18, 24], pixel(&frame, 280, 204)));
+            for (lowest, observed) in minima.iter_mut().zip([nav, selected, indicator, primary]) {
+                *lowest = lowest.min(observed);
+            }
+            assert!(
+                nav >= 4.5 && selected >= 4.5 && primary >= 4.5 && indicator >= 3.0,
+                "insufficient glass contrast with palette {palette}, accent {accent}"
+            );
+        }
+        println!("glass contrast palette {palette} (min over six accents): nav {:.2}, selected {:.2}, icon {:.2}, primary {:.2}",
+            minima[0], minima[1], minima[2], minima[3]);
+    }
+    app.set_palette_index(1);
+    app.set_accent_index(2);
+    app.set_wallpaper_image(slint::Image::default());
+
+    // Exercise a real image instead of relying solely on fallback initials.
+    let mut checker = SharedPixelBuffer::<Rgb8Pixel>::new(16, 16);
+    for (i, p) in checker.make_mut_slice().iter_mut().enumerate() {
+        *p = if (i / 16 + i % 16) % 2 == 0 {
+            Rgb8Pixel::new(250, 70, 90)
+        } else {
+            Rgb8Pixel::new(35, 100, 240)
+        };
+    }
+    let cover = slint::Image::from_rgb8(checker);
+    let art = app.global::<Art>();
+    art.on_lookup(move |id| {
+        if id > 0 {
+            cover.clone()
+        } else {
+            slint::Image::default()
+        }
+    });
+    art.set_generation(art.get_generation() + 1);
+    let art_on = hover_frame(window, 100., 50.);
+    app.set_liquid_glass(false);
+    let art_off = hover_frame(window, 100., 50.);
+    for y in 330..370 {
+        for x in 280..420 {
+            assert_eq!(
+                pixel(&art_on, x, y),
+                pixel(&art_off, x, y),
+                "artwork pixel changed"
+            );
+        }
+    }
+    art.on_lookup(|_| slint::Image::default());
+    art.set_generation(art.get_generation() + 1);
+
+    // Open the actual details overlay with synthetic data. The larger
+    // material should change the surface but leave actions and dismissal working.
+    app.set_liquid_glass(false);
+    app.set_selected_game(demos[0].clone());
+    app.set_details_open(true);
+    let details_plain = hover_frame(window, 100., 50.);
+    capture_hover(&details_plain, "e-details-off");
+    app.set_liquid_glass(true);
+    let details_material = hover_frame(window, 100., 50.);
+    capture_hover(&details_material, "e-details-on");
+    assert_ne!(
+        pixel(&details_plain, 295, 462),
+        pixel(&details_material, 295, 462),
+        "details surface did not change"
+    );
+    assert_eq!(
+        pixel(&details_plain, 760, 155),
+        pixel(&details_material, 760, 155),
+        "details hero artwork changed"
+    );
+    click(window, 912., 110.);
+    assert!(
+        !app.get_details_open(),
+        "glass must not intercept close action"
+    );
+
+    // The command palette and neutral collection dialogue are still
+    // reachable and dismissible while the material is enabled.
+    app.invoke_toggle_palette();
+    let command_material = hover_frame(window, 100., 50.);
+    capture_hover(&command_material, "e-command-on");
+    assert!(app.get_palette_open());
+    key(window, Key::Escape);
+    assert!(!app.get_palette_open());
+    app.set_collection_editor(true);
+    let collection_material = hover_frame(window, 100., 50.);
+    capture_hover(&collection_material, "e-collection-on");
+    key(window, Key::Escape);
+    assert!(!app.get_collection_editor());
+
+    // A child TouchArea must forward wheel input to ListView.
+    app.set_card_hover_index(3);
+    let before_scroll = hover_frame(window, 580., 365.);
+    window.dispatch_event(WindowEvent::PointerScrolled {
+        position: LogicalPosition::new(580., 365.),
+        delta_x: 0.,
+        delta_y: -420.,
+    });
+    std::thread::sleep(Duration::from_millis(350));
+    let after_scroll = draw(window);
+    let different = (330..442)
+        .any(|y| (260..440).any(|x| pixel(&before_scroll, x, y) != pixel(&after_scroll, x, y)));
+    assert!(
+        different,
+        "wheel input over a hovered card did not scroll the list"
+    );
+    capture_hover(&after_scroll, "scroll");
+    let _ = hover_frame(window, 100., 50.);
+    std::thread::sleep(Duration::from_millis(650));
+    draw(window);
+    let mut idle_redraws = 0;
+    let mut buffer = SharedPixelBuffer::<Rgb8Pixel>::new(1220, 790);
+    for _ in 0..5 {
+        std::thread::sleep(Duration::from_millis(30));
+        platform::update_timers_and_animations();
+        if window.draw_if_needed(|renderer| {
+            renderer.render(buffer.make_mut_slice(), 1220);
+        }) {
+            idle_redraws += 1;
+        }
+    }
+    assert!(
+        idle_redraws <= 1,
+        "unexpected idle redraws: {idle_redraws}/5"
+    );
+    println!("card-hover settled idle redraws: {idle_redraws}/5");
+
+    app.set_active_section(Section::Settings);
+    app.set_card_hover_index(3);
+    let setting = hover_frame(window, 100., 50.);
+    capture_hover(&setting, "settings-1220");
+    window.set_size(PhysicalSize::new(780, 540));
+    let setting_small = hover_frame(window, 100., 50.);
+    capture_hover(&setting_small, "settings-780");
+    app.hide().unwrap();
 }
 
 #[test]
@@ -159,7 +711,11 @@ fn library_clicks_keyboard_and_saved_profile() {
     assert_eq!(observed.try_iter().count(), 0);
     // The dice opens one of the currently visible games, never launches it.
     app.on_game_clicked(|_| panic!("the dice must not launch a game"));
-    click(&window, 1128., 40.);
+    window.dispatch_event(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(1014., 40.),
+    });
+    capture(&window, "dice-label-1220");
+    click(&window, 1014., 40.);
     assert!(app.get_details_open());
     assert!((1..=3).contains(&app.get_selected_game().app_id));
     // The undimmed background is still modal. Clicking the Favorites tab
@@ -167,7 +723,7 @@ fn library_clicks_keyboard_and_saved_profile() {
     click(&window, 72., 186.);
     assert!(!app.get_details_open());
     assert_eq!(app.get_scope(), Scope::All);
-    click(&window, 1128., 40.);
+    click(&window, 1014., 40.);
     assert!(app.get_details_open());
     key(&window, Key::Escape);
     assert!(!app.get_details_open());
@@ -523,6 +1079,8 @@ fn library_clicks_keyboard_and_saved_profile() {
         preview_local(&app, &shared, &window, &events, directory.into());
     }
     app.hide().unwrap();
+    drop(app);
+    card_hover_keeps_clicks_and_neighbours_stable(&window);
 }
 
 fn capture(window: &MinimalSoftwareWindow, name: &str) {

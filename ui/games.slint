@@ -104,6 +104,9 @@ export component Star inherits Action {
 component StreakBadge inherits Rectangle {
     in property <int> days;
     in property <bool> expanded;
+    in property <int> phase;
+    in property <int> ignite-tick: 4;
+    private property <length> burst: root.ignite-tick == 1 ? 3px : root.ignite-tick == 2 ? 4px : root.ignite-tick == 3 ? 2px : 0px;
     private property <color> flame: days >= 100 ? #ffda65 : days >= 30 ? #c598ff
         : days >= 14 ? #62d7ff : days >= 7 ? #ff6369 : #ff994f;
     private property <int> units: mod(days, 10);
@@ -113,9 +116,22 @@ component StreakBadge inherits Rectangle {
     height: 26px;
     border-radius: 13px;
     background: #10121cf5;
-    border-width: 1px;
-    border-color: flame.with-alpha(0.46);
-    Image { x: 7px; width: 17px; height: 17px; source: @image-url("icons/flame.svg"); colorize: root.flame; }
+    Image {
+        x: 7px - root.burst / 2;
+        y: (parent.height - self.height) / 2 - root.burst / 3;
+        width: 17px + root.burst;
+        height: 17px + root.burst;
+        source: root.phase == 0 ? @image-url("icons/streak-flame-a.svg")
+            : root.phase == 2 ? @image-url("icons/streak-flame-c.svg") : @image-url("icons/streak-flame-b.svg");
+        colorize: root.flame;
+    }
+    Image {
+        x: 11px + (root.phase == 1 ? 1px : root.phase == 3 ? -1px : 0px) - root.burst / 4;
+        y: 12px - root.burst / 2;
+        width: 9px + root.burst / 2;
+        height: 10px + root.burst / 2;
+        source: @image-url("icons/streak-core.svg");
+    }
     label := Text {
         x: 28px;
         text: root.expanded ? "\{root.days} \{root.suffix} подряд" : "\{root.days}";
@@ -127,6 +143,18 @@ component StreakBadge inherits Rectangle {
 
 export component Spotlight inherits Rectangle {
     in property <bool> compact;
+    in property <int> flame-phase;
+    in property <int> ignite-tick: 4;
+    private property <length> title-room: max(1px, root.width - 2 * (root.width < 720px ? 22px : 30px));
+    private property <length> compact-title-size: root.game.streak > 0 ? 22px : root.width < 760px ? 24px : 26px;
+    // Measure with an independent, unwrapped font probe. The displayed
+    // title's home mode depends on height and would create a binding loop.
+    out property <length> title-extra: root.compact && measure-title.preferred-width > root.title-room
+        ? min(2, max(1, ceil(measure-title.preferred-width / root.title-room) - 1)) * (measure-title.preferred-height + 2px) + 4px : 0px;
+    measure-title := Text {
+        visible: false; x: 0px; y: 0px; width: 0px; height: 0px;
+        text: root.game.name; font-size: root.compact-title-size; font-weight: 750;
+    }
     in property <GameEntry> game;
     in property <int> count;
     in property <int> index;
@@ -156,9 +184,12 @@ export component Spotlight inherits Rectangle {
             alignment: start;
             spacing: 8px;
             cross-axis-alignment: center;
-            if root.game.streak > 0 : StreakBadge { days: root.game.streak; expanded: true; }
+            if root.game.streak > 0 : StreakBadge {
+                days: root.game.streak; expanded: true;
+                phase: root.flame-phase; ignite-tick: root.ignite-tick;
+            }
             if !root.compact && root.game.streak == 0 : Rectangle { width: 20px; height: 2px; background: Theme.accent; }
-            Text {
+            if root.game.streak == 0 || !root.compact : Text {
                 text: root.game.streak > 0 ? "СЕРИЯ" : root.game.has-played ? "НЕДАВНИЕ ЗАПУСКИ" : "БЫСТРЫЙ ЗАПУСК";
                 color: Theme.accent;
                 font-size: 11px;
@@ -166,14 +197,14 @@ export component Spotlight inherits Rectangle {
                 font-weight: 700;
             }
         }
-        Text {
+        title := Text {
             text: root.game.name;
             color: Theme.text;
-            font-size: root.compact ? (root.game.streak > 0 ? 22px : root.width < 760px ? 24px : 26px)
+            font-size: root.compact ? root.compact-title-size
                 : root.width < 760px || root.height < 190px ? 28px : 36px;
             font-weight: 750;
             wrap: root.compact ? word-wrap : no-wrap;
-            max-lines: root.compact ? 2 : 0;
+            max-lines: root.compact ? 3 : 0;
             line-height-factor: root.compact ? 0.9 : 1;
             overflow: elide;
         }
@@ -198,13 +229,13 @@ export component Spotlight inherits Rectangle {
             Action {
                 height: 40px;
                 width: 126px;
-                primary: true;
+                primary: true; liquid-material: true;
                 label: "Играть";
                 icon: @image-url("icons/play.svg");
                 clicked => { root.launch(); }
             }
-            Star { enabled: root.editable; height: 40px; width: 40px; favorite: root.game.favorite; glass: true; clicked => { root.favorite(); } }
-            Action { square: true; height: 40px; width: 40px; glass: true; icon: @image-url("icons/info.svg"); description: "Об игре"; clicked => { root.details(); } }
+            Star { enabled: root.editable; height: 40px; width: 40px; favorite: root.game.favorite; glass: true; liquid-material: true; clicked => { root.favorite(); } }
+            Action { square: true; height: 40px; width: 40px; glass: true; liquid-material: true; icon: @image-url("icons/info.svg"); description: "Об игре"; clicked => { root.details(); } }
             if root.game.status != GameStatus.installed : StatusBadge {
                 status: root.game.status;
                 update-requested => { root.update(); }
@@ -226,8 +257,8 @@ export component Spotlight inherits Rectangle {
             background: i == root.index ? Theme.accent : #ffffff8c;
         }
         Rectangle { width: 2px; }
-        Action { width: 30px; height: 30px; square: true; glass: true; description: "Предыдущая игра"; icon: @image-url("icons/left.svg"); clicked => { root.step(-1); } }
-        Action { width: 30px; height: 30px; square: true; glass: true; description: "Следующая игра"; icon: @image-url("icons/right.svg"); clicked => { root.step(1); } }
+        Action { width: 30px; height: 30px; square: true; glass: true; liquid-material: true; description: "Предыдущая игра"; icon: @image-url("icons/left.svg"); clicked => { root.step(-1); } }
+        Action { width: 30px; height: 30px; square: true; glass: true; liquid-material: true; description: "Следующая игра"; icon: @image-url("icons/right.svg"); clicked => { root.step(1); } }
     }
 }
 
@@ -235,71 +266,139 @@ export component GameCard inherits Rectangle {
     in property <GameEntry> game;
     in property <bool> highlighted;
     in property <bool> couch;
-    private property <length> footer: root.couch ? 74px : 62px;
     in property <bool> editable;
+    in property <int> flame-phase;
+    in property <bool> left-edge;
+    in property <bool> right-edge;
     callback launch;
     callback details;
     callback favorite;
     callback update;
-    border-radius: 12px;
-    clip: true;
-    background: hit.has-hover ? Theme.raised : Theme.panel;
-    animate background { duration: 100ms; }
+    callback hover-changed(bool);
+    private property <length> footer: root.couch ? 74px : 62px;
+
+    // Animate only a progress scalar, not the size of the list delegate.
+    // Software rendering does not implement Slint transforms; geometry
+    // gives every backend the same stable hit region and visual enlargement.
+    private property <bool> hover-outline: hit.has-hover && Theme.card-hover-index != 0;
+    private property <bool> moving: root.hover-outline && !Theme.reduced-motion;
+    private property <float> progress: root.moving ? 1 : 0;
+    animate progress { duration: 190ms; easing: ease-out; enabled: !Theme.reduced-motion; }
+    private property <bool> floating: root.progress > 0.001;
+    private property <bool> tilt: root.moving && Theme.card-hover-index == 3;
+    private property <float> pointer-x: root.tilt ? clamp(2 * hit.mouse-x / max(1px, root.width) - 1, -1, 1) : 0;
+    private property <float> pointer-y: root.tilt ? clamp(2 * hit.mouse-y / max(1px, root.height) - 1, -1, 1) : 0;
+    animate pointer-x, pointer-y { duration: 85ms; easing: ease-out; enabled: !Theme.reduced-motion; }
+    private property <float> scale-extra: Theme.card-hover-index == 3 ? 0.09 : 0.065;
+    private property <length> extra-width: root.left-edge && root.right-edge ? 0px : root.width * root.scale-extra * root.progress;
+    private property <length> extra-height: root.height * root.scale-extra * root.progress;
+    private property <bool> edge-glass: root.floating && Theme.card-hover-index == 2 && Theme.transparency-allowed;
+    z: root.floating ? 3 : 0;
+    changed floating => { root.hover-changed(root.floating); }
+
     accessible-role: button;
     accessible-label: "Открыть карточку " + root.game.name;
     accessible-action-default => { root.details(); }
-    Cover { y: 0px; height: root.height - root.footer; game: root.game; }
-    if root.game.streak > 0 : StreakBadge { x: 8px; y: 10px; days: root.game.streak; }
+
+    // TouchArea is an ancestor, not a translated sibling. Its hover and
+    // pointer coordinates remain stable while descendants and buttons move.
     hit := TouchArea {
+        width: root.width;
+        height: root.height;
         mouse-cursor: pointer;
         Tooltip { text: @markdown("\{root.game.name}"); }
         clicked => { root.details(); }
-    }
-    Star {
-        enabled: root.editable;
-        x: parent.width - self.width - 8px;
-        y: 8px;
-        width: 30px; height: 30px;
-        favorite: root.game.favorite;
-        glass: true;
-        clicked => { root.favorite(); }
-    }
-    HorizontalLayout {
-        y: root.height - self.height;
-        height: root.footer;
-        padding-left: 12px;
-        padding-right: 10px;
-        spacing: 6px;
-        cross-axis-alignment: center;
-        VerticalLayout {
-            horizontal-stretch: 1;
-            alignment: center;
-            spacing: 3px;
-            Text { text: root.game.name; font-size: root.couch ? 21px : Theme.body-size; font-weight: 650; color: Theme.text; overflow: elide; }
-            if root.game.status == GameStatus.installed : Text { text: root.game.size-text; color: Theme.muted; font-size: root.couch ? 15px : 12px; }
-            if root.game.status != GameStatus.installed : StatusBadge {
-                status: root.game.status;
-                update-requested => { root.update(); }
+        visual := Rectangle {
+            x: root.left-edge ? 0px : root.right-edge ? -root.extra-width
+                : -root.extra-width / 2 + 4px * root.pointer-x * root.progress;
+            y: -root.extra-height / 2 - (Theme.card-hover-index == 3 ? 7px : 5px) * root.progress
+                + 2px * root.pointer-y * root.progress;
+            width: root.width + root.extra-width;
+            height: root.height + root.extra-height;
+            border-radius: 12px;
+            clip: true;
+            background: hit.has-hover && !(Theme.reduced-motion && Theme.card-hover-index != 0)
+                ? Theme.raised : Theme.panel;
+            animate background { duration: 100ms; enabled: !Theme.reduced-motion; }
+            drop-shadow-color: root.floating ? #000000.with-alpha(root.progress * 0.28) : transparent;
+            drop-shadow-blur: root.floating ? 8px : 0px;
+            drop-shadow-offset-y: root.floating ? 5px : 0px;
+            Cover {
+                y: 0px;
+                height: visual.height - root.footer + (root.edge-glass ? 16px : 0px);
+                game: root.game;
+            }
+            if root.edge-glass : Rectangle {
+                y: visual.height - root.footer;
+                width: visual.width;
+                height: root.footer;
+                background: Theme.panel.with-alpha(0.87);
+            }
+            if root.floating && Theme.card-hover-index >= 2 && Theme.transparency-allowed : Rectangle {
+                width: visual.width;
+                height: visual.height - root.footer;
+                background: @linear-gradient(135deg + root.pointer-x * 24deg,
+                    #ffffff24, #ffffff00 55%, #ffffff00 85%, #ffffff0c);
+            }
+            if root.game.streak > 0 : StreakBadge {
+                x: 8px; y: 10px; days: root.game.streak; phase: root.flame-phase;
+            }
+            Star {
+                enabled: root.editable;
+                x: parent.width - self.width - 8px;
+                y: 8px;
+                width: 30px; height: 30px;
+                favorite: root.game.favorite;
+                glass: true;
+                clicked => { root.favorite(); }
+            }
+            HorizontalLayout {
+                y: parent.height - self.height;
+                height: root.footer;
+                padding-left: 12px;
+                padding-right: 10px;
+                spacing: 6px;
+                cross-axis-alignment: center;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 3px;
+                    Text { text: root.game.name; font-size: root.couch ? 21px : Theme.body-size; font-weight: 650; color: Theme.text; overflow: elide; }
+                    if root.game.status == GameStatus.installed : Text { text: root.game.size-text; color: root.edge-glass ? Theme.text : Theme.muted; font-size: root.couch ? 15px : 12px; }
+                    if root.game.status != GameStatus.installed : StatusBadge {
+                        status: root.game.status;
+                        update-requested => { root.update(); }
+                    }
+                }
+                Action {
+                    height: root.couch ? 44px : 32px; width: self.height; square: true;
+                    icon: @image-url("icons/play.svg");
+                    primary: hit.has-hover || self.hovered || root.highlighted;
+                    icon-color: self.primary ? #101218 : Theme.accent;
+                    description: "Играть в " + root.game.name;
+                    clicked => { root.launch(); }
+                }
+            }
+            if root.highlighted || root.hover-outline : Rectangle {
+                border-color: root.highlighted ? Theme.accent
+                    : root.edge-glass ? #f0f6ffaa : #ffffff55;
+                border-width: root.highlighted ? (root.couch ? 4px : 2px) : 1.5px;
+                border-radius: visual.border-radius;
+            }
+            if root.edge-glass : Rectangle {
+                x: 9px;
+                y: 1px;
+                width: visual.width - 18px;
+                height: 1px;
+                background: @linear-gradient(90deg, #ffffff80, #ffffff12);
             }
         }
-        Action {
-            height: root.couch ? 44px : 32px; width: self.height; square: true;
-            icon: @image-url("icons/play.svg");
-            primary: hit.has-hover || self.hovered || root.highlighted;
-            icon-color: self.primary ? #101218 : Theme.accent;
-            description: "Играть в " + root.game.name;
-            clicked => { root.launch(); }
-        }
-    }
-    if root.highlighted : Rectangle {
-        border-color: Theme.accent;
-        border-width: root.couch ? 4px : 2px;
-        border-radius: root.border-radius;
     }
 }
 
 export component GameRow inherits Rectangle {
     in property <GameEntry> game;
+    in property <int> flame-phase;
     in property <bool> highlighted;
     in property <bool> compact;
     in property <bool> editable;
@@ -332,7 +431,7 @@ export component GameRow inherits Rectangle {
                     color: Theme.muted;
                 }
             }
-            if root.game.streak > 0 : StreakBadge { days: root.game.streak; }
+            if root.game.streak > 0 : StreakBadge { days: root.game.streak; phase: root.flame-phase; }
             if root.compact : Text { text: root.game.size-text; font-size: 12px; color: Theme.muted; }
             StatusBadge { status: root.game.status; update-requested => { root.update(); } }
             Star { enabled: root.editable; width: 32px; height: 32px; favorite: root.game.favorite; tab: true; clicked => { root.favorite(); } }

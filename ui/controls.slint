@@ -5,6 +5,16 @@ export global Theme {
     in-out property <int> background-index;
     in-out property <int> spacing-index;
     in-out property <int> density-index;
+    // Effect indices are stable in settings.ini: none, lift, glass, tilt.
+    in-out property <int> card-hover-index;
+    in-out property <bool> reduced-motion;
+    in-out property <bool> liquid-glass;
+    in-out property <bool> glass-blur-supported;
+    in-out property <bool> transparency-allowed: true;
+    out property <bool> material-enabled: liquid-glass && transparency-allowed;
+    // Material stays dark enough for text even over bright wallpaper.
+    out property <color> material-muted: #d5dce7;
+    out property <brush> material-backdrop: @linear-gradient(145deg, raised.mix(canvas, 60%), canvas 60%, canvas.mix(accent, 86%));
     // Keep the original profile indices stable when adding more families.
     out property <[string]> families: ["Segoe UI", "Arial", "Verdana", "Calibri", "Tahoma", "Trebuchet MS", "Georgia", "Consolas"];
     out property <string> family: families[font-index];
@@ -28,6 +38,64 @@ export global Theme {
     }
 }
 
+// Static non-interactive rim: narrow highlights communicate a raised glass
+// edge without tinting the contents or introducing a continuously running shader.
+export component GlassRim inherits Rectangle {
+    in property <bool> bright: false;
+    in property <length> glint: -1px;
+    Rectangle {
+        x: min(10px, parent.width * 0.16);
+        y: 1px;
+        height: 1px;
+        width: max(0px, parent.width - self.x * 2);
+        background: @linear-gradient(90deg, #ffffff00, root.bright ? #ffffffd0 : #ffffff9c 18%, #ffffff28 70%, #ffffff00);
+    }
+    // A narrow pointer-following specular gleam is only visible during
+    // interaction; reduced-motion keeps the steady static rim.
+    if root.glint >= 0px : Rectangle {
+        width: min(42px, parent.width * 0.6);
+        height: 2px;
+        x: max(7px, min(parent.width - self.width - 7px, root.glint - self.width / 2));
+        y: 2px;
+        background: @linear-gradient(90deg, #ffffff00, #ffffff80 50%, #ffffff00);
+    }
+    Rectangle {
+        x: 1px;
+        y: min(10px, parent.height * 0.2);
+        width: 1px;
+        height: max(0px, parent.height - self.y * 2);
+        background: @linear-gradient(180deg, #ffffff00, #ffffff56 20%, #ffffff0d 80%, #ffffff00);
+    }
+    Rectangle {
+        x: min(10px, parent.width * 0.16);
+        y: parent.height - 2px;
+        width: max(0px, parent.width - self.x * 2);
+        height: 1px;
+        background: @linear-gradient(90deg, #ffffff00, #ffffff22 55%, #ffffff00);
+    }
+}
+
+// One surface per navigation or dialog layer, never one blur per game.
+// On the software backend the same tint and asymmetric rim remain useful;
+// blur is applied only by the existing optional FemtoVG renderer.
+export component GlassSurface inherits Rectangle {
+    in property <color> tint: Theme.panel;
+    in property <float> tint-alpha: 0.86;
+    in property <length> radius: 16px;
+    in property <length> blur-radius: 8px;
+    in property <bool> elevated: true;
+    border-radius: root.radius;
+    border-width: 1px;
+    border-color: #ffffff38;
+    background: @linear-gradient(155deg, root.tint.mix(#ffffff, 84%).with-alpha(root.tint-alpha),
+        root.tint.with-alpha(root.tint-alpha) 42%, root.tint.mix(Theme.canvas, 68%).with-alpha(root.tint-alpha));
+    backdrop-blur: Theme.glass-blur-supported ? root.blur-radius : 0px;
+    drop-shadow-color: root.elevated ? #00000048 : transparent;
+    drop-shadow-blur: root.elevated ? 10px : 0px;
+    drop-shadow-offset-y: root.elevated ? 4px : 0px;
+    GlassRim { }
+}
+
 export component Action inherits Rectangle {
     in property <string> label;
     in property <image> icon;
@@ -35,29 +103,53 @@ export component Action inherits Rectangle {
     in property <length> label-size: 13px;
     in property <bool> green;
     in property <bool> glass;
+    in property <bool> liquid-material;
+    in property <bool> material-blur: true;
     in property <bool> square;
     in property <string> description: root.label;
     in property <color> icon-color: root.ink;
     out property <bool> hovered: touch.has-hover;
+    out property <bool> keyboard-focused: keys.has-focus;
     in property <bool> tab;
     in property <bool> active;
     in property <bool> enabled: true;
     callback clicked;
+    private property <bool> material-active: root.liquid-material && Theme.material-enabled && root.enabled
+        && (!root.tab || root.active || touch.has-hover || keys.has-focus);
+    private property <bool> emphasis: root.primary || root.green;
+    private property <color> material-color: root.green ? #58d690 : root.primary ? Theme.accent
+        : root.active ? Theme.raised.mix(Theme.accent, 86%) : Theme.panel;
+    private property <color> material-tint: touch.pressed ? root.material-color.darker(12%)
+        : touch.has-hover ? root.material-color.brighter(10%) : root.material-color;
     private property <color> ink: root.green ? #082619 : root.primary ? #101218
+        : root.material-active ? Theme.text
         : root.active ? Theme.accent : root.tab && !touch.has-hover ? Theme.muted : Theme.text;
     height: 36px;
     preferred-width: root.square ? self.height : inner.preferred-width;
     horizontal-stretch: 0;
-    border-radius: 9px;
-    border-width: 1px;
-    border-color: keys.has-focus ? (root.green ? #c4fada : Theme.accent)
+    border-radius: root.material-active ? (root.square ? 12px : min(14px, root.height / 2)) : 9px;
+    private property <bool> effects-focus: keys.has-focus && (Theme.card-hover-index != 0 || Theme.material-enabled);
+    border-width: root.effects-focus ? 2px : 1px;
+    border-color: keys.has-focus ? (root.effects-focus && (root.primary || root.green) ? #101218
+        : root.green ? #c4fada : Theme.accent)
+        : root.material-active ? (root.emphasis ? #ffffff70 : root.active ? Theme.accent.with-alpha(0.45) : #ffffff46)
         : root.tab || root.primary || root.green || root.glass ? transparent : Theme.line;
-    background: root.green ? (touch.pressed ? #39b877 : touch.has-hover ? #81e7ac : #58d690)
+    backdrop-blur: root.material-active && root.material-blur && Theme.glass-blur-supported ? 6px : 0px;
+    drop-shadow-color: root.material-active && (root.emphasis || touch.has-hover) ? #00000048 : transparent;
+    drop-shadow-blur: root.material-active && (root.emphasis || touch.has-hover) ? 8px : 0px;
+    drop-shadow-offset-y: root.material-active && (root.emphasis || touch.has-hover) ? 3px : 0px;
+    background: root.material-active ? (root.emphasis
+            ? @linear-gradient(155deg, root.material-tint.mix(#ffffff, 75%).with-alpha(0.95),
+                root.material-tint.with-alpha(0.94) 52%, root.material-tint.darker(10%).with-alpha(0.95))
+            : @linear-gradient(155deg, root.material-tint.mix(#ffffff, 84%).with-alpha(0.84),
+                root.material-tint.with-alpha(0.86) 45%, root.material-tint.mix(Theme.canvas, 70%).with-alpha(0.86)))
+        : root.green ? (touch.pressed ? #39b877 : touch.has-hover ? #81e7ac : #58d690)
         : root.primary ? (touch.pressed ? Theme.accent.darker(15%) : touch.has-hover ? Theme.accent.brighter(12%) : Theme.accent)
-        : touch.pressed ? Theme.line : root.active ? Theme.accent.with-alpha(0.13)
+        : touch.pressed ? Theme.line
+        : root.active ? Theme.accent.with-alpha(0.13)
         : root.glass ? (touch.has-hover ? #343440e0 : #0d101bb5)
         : touch.has-hover ? Theme.raised : root.tab ? transparent : Theme.panel;
-    animate background { duration: 100ms; }
+    animate background { duration: Theme.reduced-motion ? 0ms : 100ms; }
     opacity: root.enabled ? 1 : 0.6;
     accessible-role: button;
     accessible-enabled: root.enabled;
@@ -65,6 +157,10 @@ export component Action inherits Rectangle {
     Tooltip { text: @markdown("\{root.square ? root.description : ""}"); }
     accessible-action-default => { if root.enabled { root.clicked(); } }
 
+    if root.material-active : GlassRim {
+        bright: root.emphasis;
+        glint: touch.has-hover && !Theme.reduced-motion ? touch.mouse-x : -1px;
+    }
     inner := HorizontalLayout {
         alignment: center;
         cross-axis-alignment: center;
@@ -104,7 +200,7 @@ export component Action inherits Rectangle {
 }
 
 export component Hint inherits Text {
-    color: Theme.muted;
+    color: Theme.material-enabled ? Theme.material-muted : Theme.muted;
     font-size: 13px;
     wrap: word-wrap;
     vertical-alignment: center;
@@ -147,20 +243,28 @@ export component NavItem inherits Rectangle {
     in property <int> count: -1;
     callback clicked;
     height: 40px;
-    border-radius: 9px;
-    property <color> ink: root.active ? Theme.accent : hit.has-hover ? Theme.text : Theme.muted;
-    background: root.active ? Theme.accent.with-alpha(0.12) : hit.has-hover ? Theme.raised : transparent;
-    border-width: 1px;
-    border-color: keys.has-focus ? Theme.accent : transparent;
+    private property <bool> illuminated: Theme.material-enabled && (root.active || hit.has-hover || keys.has-focus);
+    private property <color> material-tint: root.active ? Theme.raised.mix(Theme.accent, 86%) : Theme.panel;
+    border-radius: root.illuminated ? 12px : 9px;
+    property <color> ink: root.illuminated ? Theme.text : root.active ? Theme.accent : hit.has-hover ? Theme.text
+        : Theme.material-enabled ? Theme.material-muted : Theme.muted;
+    background: root.illuminated
+        ? @linear-gradient(155deg, root.material-tint.mix(#ffffff, 88%).with-alpha(0.94),
+            root.material-tint.with-alpha(0.88) 48%, Theme.panel.with-alpha(0.92))
+        : root.active ? Theme.accent.with-alpha(0.12) : hit.has-hover ? Theme.raised : transparent;
+    border-width: root.illuminated && keys.has-focus ? 2px : 1px;
+    border-color: keys.has-focus ? Theme.accent
+        : root.illuminated ? (root.active ? Theme.accent.with-alpha(0.48) : #ffffff36) : transparent;
     accessible-role: button;
     accessible-label: root.label;
     accessible-action-default => { root.clicked(); }
+    if root.illuminated : GlassRim { glint: hit.has-hover && !Theme.reduced-motion ? hit.mouse-x : -1px; }
     HorizontalLayout {
         padding-left: 12px;
         padding-right: 10px;
         spacing: 10px;
         cross-axis-alignment: center;
-        Image { width: 18px; height: 18px; source: root.icon; colorize: root.ink; }
+        Image { width: 18px; height: 18px; source: root.icon; colorize: root.illuminated && root.active ? Theme.accent : root.ink; }
         Text {
             text: root.label;
             color: root.ink;
@@ -188,12 +292,15 @@ export component NavItem inherits Rectangle {
 export component Toggle inherits Rectangle {
     in property <string> label;
     in property <bool> checked;
+    in property <bool> enabled: true;
     callback toggled;
     height: 34px;
+    opacity: root.enabled ? 1 : 0.6;
     accessible-role: checkbox;
+    accessible-enabled: root.enabled;
     accessible-checked: root.checked;
     accessible-label: root.label;
-    accessible-action-default => { root.toggled(); }
+    accessible-action-default => { if root.enabled { root.toggled(); } }
     HorizontalLayout {
         cross-axis-alignment: center;
         Text { text: root.label; color: Theme.text; font-size: Theme.body-size; horizontal-stretch: 1; }
@@ -210,13 +317,14 @@ export component Toggle inherits Rectangle {
                 height: 16px;
                 border-radius: 8px;
                 background: root.checked ? #101218 : Theme.muted;
-                animate x { duration: 110ms; easing: ease-out; }
+                animate x { duration: Theme.reduced-motion ? 0ms : 110ms; easing: ease-out; }
             }
         }
     }
-    hit := TouchArea { mouse-cursor: pointer; clicked => { root.toggled(); } }
+    hit := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.toggled(); } }
     keys := FocusScope {
         width: 0px;
+        enabled: root.enabled;
         key-pressed(ev) => {
             if ev.text == Key.Return || ev.text == Key.Space { root.toggled(); return accept; }
             return reject;

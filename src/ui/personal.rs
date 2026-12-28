@@ -98,11 +98,20 @@ fn launch_local(
     Ok(())
 }
 
+// The caller supplies the visible half-open index range, so the animation
+// clock never scans the whole library on a frame.
+pub(super) fn visible_streak(games: ModelRc<GameEntry>, first: i32, end: i32) -> bool {
+    let first = first.max(0) as usize;
+    let end = (end.max(0) as usize).min(games.row_count());
+    (first..end).any(|index| games.row_data(index).is_some_and(|game| game.streak > 0))
+}
+
 pub(super) fn wire(
     app: &AppWindow,
     library: &SharedLibrary,
     path: std::path::PathBuf,
 ) -> Result<Writer, slint::PlatformError> {
+    app.on_visible_streak(visible_streak);
     wire_theme(app, library, path.clone());
     let (send, receive) = mpsc::channel::<WriteRequest>();
     let source = library.clone();

@@ -1,5 +1,5 @@
 import { LineEdit, ListView, ScrollView } from "std-widgets.slint";
-import { Action, EmptyState, Hint, Theme, NavItem } from "controls.slint";
+import { Action, EmptyState, GlassRim, GlassSurface, Hint, Theme, NavItem } from "controls.slint";
 import { Cover, Art, GameEntry, GameStatus } from "games.slint";
 import { LibraryPage, Scope, Filter } from "library.slint";
 import { Appearance, Collection, CollectionDialog, GameDetails, Edit, FileTarget } from "personal.slint";
@@ -140,7 +140,7 @@ export component AppWindow inherits Window {
     min-height: 360px;
     preferred-width: 1220px;
     preferred-height: 790px;
-    background: Theme.backdrop;
+    background: Theme.material-enabled && Theme.background-index == 0 ? Theme.material-backdrop : Theme.backdrop;
     default-font-family: Theme.family;
     default-font-size: Theme.body-size;
     forward-focus: shortcuts;
@@ -171,6 +171,7 @@ export component AppWindow inherits Window {
     private property <bool> pad-session;
     private property <bool> navigating: root.couch || root.pad-session;
     in property <bool> window-focused;
+    pure callback visible-streak([GameEntry], int, int) -> bool;
     in property <bool> steam-game-running;
     in-out property <int> launch-checks;
     in-out property <bool> checking-status;
@@ -223,6 +224,11 @@ export component AppWindow inherits Window {
     in-out property <int> background-index <=> Theme.background-index;
     in-out property <int> spacing-index <=> Theme.spacing-index;
     in-out property <int> density-index <=> Theme.density-index;
+    in-out property <int> card-hover-index <=> Theme.card-hover-index;
+    in-out property <bool> reduced-motion <=> Theme.reduced-motion;
+    in-out property <bool> liquid-glass <=> Theme.liquid-glass;
+    in-out property <bool> glass-blur-supported <=> Theme.glass-blur-supported;
+    in-out property <bool> transparency-allowed <=> Theme.transparency-allowed;
     in property <bool> theme-busy;
     in property <string> theme-message;
     in property <string> theme-location;
@@ -287,6 +293,9 @@ export component AppWindow inherits Window {
     callback update-all-clicked;
     callback downloads-refresh-requested;
     callback path-requested(PathSetting, string, bool);
+    callback card-hover-requested(int);
+    callback liquid-glass-requested(bool);
+    callback visual-reset-requested;
 
     changed collection-editor => { if !root.collection-editor { shortcuts.focus(); } }
     changed details-open => {
@@ -490,8 +499,15 @@ export component AppWindow inherits Window {
         sidebar := Rectangle {
             x: 0px;
             width: root.side-width;
-            background: Theme.sidebar;
-            Rectangle { width: 1px; x: parent.width - 1px; background: Theme.line; }
+            background: Theme.material-enabled ? transparent : Theme.sidebar;
+            if !Theme.material-enabled : Rectangle { width: 1px; x: parent.width - 1px; background: Theme.line; }
+            if Theme.material-enabled : GlassSurface {
+                x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px;
+                tint: Theme.sidebar; radius: 17px;
+                // A flat tonal backdrop has nothing to blur. Real wallpaper is
+                // sampled once by this surface instead of by every nav item.
+                blur-radius: root.wallpaper-image.width > 0 ? 8px : 0px;
+            }
             VerticalLayout {
                 padding-left: 12px;
                 padding-right: 12px;
@@ -647,21 +663,28 @@ export component AppWindow inherits Window {
                     visible: root.library;
                     width: root.library ? min(340px, main.width * 0.35) : 0px;
                     height: 38px;
-                    border-radius: 10px;
-                    border-color: search.has-focus ? Theme.accent : Theme.line;
-                    border-width: 1px;
-                    background: Theme.panel;
+                    border-radius: Theme.material-enabled ? 14px : 10px;
+                    border-color: search.has-focus ? Theme.accent : Theme.material-enabled ? #ffffff46 : Theme.line;
+                    border-width: search.has-focus && Theme.material-enabled ? 2px : 1px;
+                    background: Theme.material-enabled
+                        ? @linear-gradient(155deg, Theme.panel.mix(#ffffff, 84%).with-alpha(0.80),
+                            Theme.panel.with-alpha(0.82) 48%, Theme.canvas.with-alpha(0.84)) : Theme.panel;
+                    backdrop-blur: Theme.material-enabled && Theme.glass-blur-supported && root.wallpaper-image.width > 0 ? 7px : 0px;
+                    drop-shadow-color: Theme.material-enabled ? #00000040 : transparent;
+                    drop-shadow-blur: Theme.material-enabled ? 8px : 0px;
+                    drop-shadow-offset-y: Theme.material-enabled ? 3px : 0px;
+                    if Theme.material-enabled : GlassRim { }
                     HorizontalLayout {
                         padding-left: 12px;
                         padding-right: 8px;
                         cross-axis-alignment: center;
                         spacing: 8px;
-                        Image { width: 17px; height: 17px; source: @image-url("icons/search.svg"); colorize: Theme.muted; }
+                        Image { width: 17px; height: 17px; source: @image-url("icons/search.svg"); colorize: Theme.material-enabled ? Theme.text : Theme.muted; }
                         Rectangle {
                             horizontal-stretch: 1;
                             height: search-box.height;
                             clip: true;
-                            if root.search-text == "" : Text { text: "Поиск игр"; x: 0px; font-size: 13px; color: Theme.muted; vertical-alignment: center; }
+                            if root.search-text == "" : Text { text: "Поиск игр"; x: 0px; font-size: 13px; color: Theme.material-enabled ? Theme.text : Theme.muted; vertical-alignment: center; }
                             search := TextInput {
                                 width: parent.width;
                                 height: parent.height;
@@ -681,6 +704,7 @@ export component AppWindow inherits Window {
                         }
                         if root.search-text == "" && search-box.width > 185px : Action {
                             height: 28px; label: "Ctrl+K"; description: "Поиск игр и разделов (Ctrl+K)";
+                            liquid-material: true; material-blur: false;
                             clicked => { root.toggle-palette(); }
                         }
                         if root.search-text != "" : Action {
@@ -692,26 +716,35 @@ export component AppWindow inherits Window {
                     }
                 }
                 if root.home && root.editing-home : Action {
-                    label: "Сбросить";
+                    label: "Сбросить"; liquid-material: true;
                     enabled: root.editable;
                     clicked => { root.edit(Edit.reset-home, 0, ""); }
                 }
                 if root.home : Action {
                     icon: root.editing-home ? @image-url("icons/check.svg") : @image-url("icons/settings.svg");
                     label: root.editing-home ? "Готово" : "Настроить";
-                    primary: root.editing-home;
+                    primary: root.editing-home; liquid-material: true;
                     enabled: root.editable;
                     clicked => { root.editing-home = !root.editing-home; }
                 }
-                if root.library : Action {
-                    width: 38px; height: 38px; square: true;
-                    icon: @image-url("icons/dice.svg");
-                    description: "Случайная игра";
-                    enabled: root.game-entries.length > 0;
-                    clicked => { root.surprise(); }
+                if root.library : Rectangle {
+                    // Reserve the label's room once; hovering or using Tab
+                    // never shifts the search box or Refresh.
+                    width: root.width < 950px ? 38px : 152px;
+                    height: 38px;
+                    dice := Action {
+                        x: 0px; height: 38px;
+                        width: parent.width > 38px && (self.hovered || self.keyboard-focused) ? parent.width : 38px;
+                        square: self.width == 38px; liquid-material: true;
+                        icon: @image-url("icons/dice.svg");
+                        label: self.square ? "" : "Случайная игра";
+                        description: "Случайная игра";
+                        enabled: root.game-entries.length > 0;
+                        clicked => { root.surprise(); }
+                    }
                 }
                 if root.downloads : Action {
-                    primary: true;
+                    primary: true; liquid-material: true;
                     label: root.pending-updates > 0 ? "К обновлениям в Steam (\{root.pending-updates})" : "Загрузки Steam";
                     icon: @image-url("icons/external.svg");
                     enabled: !root.busy && !root.library-busy;
@@ -720,6 +753,7 @@ export component AppWindow inherits Window {
                 if root.active-section != Section.settings : Action {
                     width: 38px; height: 38px; square: true;
                     icon: @image-url("icons/refresh.svg");
+                    liquid-material: true;
                     description: "Обновить данные (F5)";
                     enabled: !root.busy;
                     clicked => {
@@ -761,6 +795,10 @@ export component AppWindow inherits Window {
                 columns: root.game-columns;
                 show-focus: shortcuts.has-focus;
                 gamepad: root.navigating;
+                motion-active: !root.reduced-motion && root.window-focused && !root.minimized
+                    && !root.palette-open && !root.details-open && !root.collection-editor
+                    && !root.friends-open && !root.busy;
+                visible-streak(games, first, end) => { return root.visible-streak(games, first, end); }
                 featured: root.featured-game;
                 feature-count: root.featured-games.length;
                 feature-index <=> root.featured-index;
@@ -830,6 +868,9 @@ export component AppWindow inherits Window {
                     spacing: Theme.gap;
                     Appearance {
                         available: root.editable && !root.theme-busy && !root.art-busy && !root.file-busy;
+                        hover-available: !root.settings-busy;
+                        hover-chosen(index) => { root.card-hover-requested(index); }
+                        glass-chosen(enabled) => { root.liquid-glass-requested(enabled); }
                         message: root.theme-message;
                         theme-location: root.theme-location;
                         transfer(exporting) => {
@@ -840,7 +881,14 @@ export component AppWindow inherits Window {
                         show-hero <=> root.show-hero;
                         layout-mode <=> root.layout-mode;
                         edited => { root.edit(Edit.preferences, 0, ""); }
-                        reset => { root.edit(Edit.reset, 0, ""); }
+                        reset => {
+                            if (Theme.card-hover-index != 0 || Theme.liquid-glass) && !root.settings-busy {
+                                Theme.card-hover-index = 0;
+                                Theme.liquid-glass = false;
+                                root.visual-reset-requested();
+                            }
+                            root.edit(Edit.reset, 0, "");
+                        }
                     }
                     Rectangle {
                         background: Theme.panel; border-radius: 14px;
@@ -919,8 +967,17 @@ export component AppWindow inherits Window {
         if root.details-open : Rectangle {
             // Block outside clicks without repainting the entire library with a translucent scrim.
             TouchArea { clicked => { root.details-open = false; } scroll-event(event) => { accept } }
-            GameDetails {
-                border-width: 1px;
+            // A rounded clip is rendered into a separate FemtoVG layer.
+            // Keep the material as a sibling below the clipped card so the
+            // backdrop samples the library, rather than that empty clip layer.
+            if Theme.material-enabled : GlassSurface {
+                x: details-card.x; y: details-card.y;
+                width: details-card.width; height: details-card.height;
+                tint: Theme.sidebar; tint-alpha: Theme.glass-blur-supported ? 0.82 : 0.94;
+                blur-radius: 9px;
+            }
+            details-card := GameDetails {
+                border-width: Theme.material-enabled ? 0px : 1px;
                 border-color: Theme.line;
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
@@ -953,7 +1010,7 @@ export component AppWindow inherits Window {
             }
         }
         if root.collection-editor : Rectangle {
-            background: #040610b2;
+            background: Theme.material-enabled ? #04061055 : #040610b2;
             TouchArea { clicked => { root.collection-editor = false; } scroll-event(event) => { accept } }
             CollectionDialog {
                 remove-name: root.collection-action == Edit.delete ? root.collection-name : "";
@@ -973,10 +1030,11 @@ export component AppWindow inherits Window {
             width: min(500px, parent.width - 40px);
             height: 48px;
             y: parent.height - self.height - 18px;
-            background: Theme.raised;
+            background: Theme.material-enabled ? transparent : Theme.raised;
             border-radius: 12px;
             border-color: Theme.line;
-            border-width: 1px;
+            border-width: Theme.material-enabled ? 0px : 1px;
+            if Theme.material-enabled : GlassSurface { tint: Theme.raised; tint-alpha: 0.88; radius: 14px; }
             HorizontalLayout {
                 padding-left: 14px; padding-right: 6px;
                 cross-axis-alignment: center;
@@ -994,7 +1052,7 @@ export component AppWindow inherits Window {
         }
         drawer := Rectangle {
             private property <float> reveal: root.friends_open ? 1 : 0;
-            animate reveal { duration: 180ms; easing: ease-out; }
+            animate reveal { duration: Theme.reduced-motion ? 0ms : 180ms; easing: ease-out; }
             changed reveal => {
                 if self.reveal == 0 { root.friends_expanded = false; }
             }
@@ -1003,9 +1061,10 @@ export component AppWindow inherits Window {
             y: 0px;
             height: parent.height;
             visible: root.friends_open || self.reveal > 0;
-            background: Theme.panel;
+            background: Theme.material-enabled ? transparent : Theme.panel;
+            if Theme.material-enabled : GlassSurface { tint: Theme.sidebar; tint-alpha: 0.88; radius: 0px; blur-radius: 7px; }
             TouchArea { }
-            Rectangle { x: 0px; width: 1px; background: Theme.line; }
+            if !Theme.material-enabled : Rectangle { x: 0px; width: 1px; background: Theme.line; }
 
             drawer_keys := FocusScope {
                 enabled: root.friends_open;
@@ -1052,17 +1111,18 @@ export component AppWindow inherits Window {
         }
         Rectangle {
             visible: root.palette-open;
-            background: #0009;
+            background: Theme.material-enabled ? #0005 : #0009;
             TouchArea { clicked => { root.close-palette(); } }
             Rectangle {
                 width: min(520px, parent.width - 40px);
                 height: 92px + max(1, min(7, root.commands.length)) * 34px;
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 3;
-                background: Theme.sidebar;
+                background: Theme.material-enabled ? transparent : Theme.sidebar;
                 border-radius: 12px;
                 border-color: Theme.line;
-                border-width: 1px;
+                border-width: Theme.material-enabled ? 0px : 1px;
+                if Theme.material-enabled : GlassSurface { tint: Theme.sidebar; tint-alpha: 0.85; radius: 17px; blur-radius: 9px; }
                 TouchArea { clicked => { command-input.focus(); } }
                 if command-input.text == "" : Text {
                     x: 20px; y: 0px; height: 52px; vertical-alignment: center;

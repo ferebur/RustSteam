@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 
 #[cfg(test)]
 use ruststeam::profile::Profile;
-use ruststeam::settings::Settings;
+use ruststeam::settings::{CardHover, Settings};
 use ruststeam::steam::discovery::{discover_for_settings, games_library_root, DiscoveryError};
 use ruststeam::steam::downloads::{scan_download_queue, ActiveDownload, DownloadQueue};
 use ruststeam::steam::launch::{open_downloads, open_game_details, CHAT_MODE};
@@ -40,7 +40,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
     let backend = slint::BackendSelector::new().backend_name("winit".into());
     // Keep idle memory low. Preserve explicit Slint renderer overrides and
     // allow a GPU opt-in on machines where software scrolling is too costly.
-    let backend = if std::env::args_os().skip(1).any(|arg| arg == "--gpu") {
+    let gpu = std::env::args_os().skip(1).any(|arg| arg == "--gpu");
+    let backend = if gpu {
         backend.renderer_name("femtovg".into())
     } else if std::env::var_os("SLINT_BACKEND").is_none() {
         backend.renderer_name("software".into())
@@ -71,6 +72,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     });
     backend.select()?;
     let app = AppWindow::new()?;
+    app.set_glass_blur_supported(gpu);
     crate::chat::wire(&app);
     controller::wire(&app);
     dialog::wire(&app);
@@ -145,6 +147,41 @@ pub fn run() -> Result<(), slint::PlatformError> {
                     &settings,
                     Some((field, input.to_string(), reset)),
                 );
+            }
+        });
+    }
+
+    {
+        let weak = app.as_weak();
+        let settings = Arc::clone(&settings);
+        app.on_card_hover_requested(move |index| {
+            let Some(app) = weak.upgrade() else { return };
+            if !app.get_settings_busy() {
+                sync_visual_settings(
+                    &app,
+                    &settings,
+                    VisualSetting::Hover(CardHover::from_index(index)),
+                );
+            }
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let settings = Arc::clone(&settings);
+        app.on_liquid_glass_requested(move |enabled| {
+            let Some(app) = weak.upgrade() else { return };
+            if !app.get_settings_busy() {
+                sync_visual_settings(&app, &settings, VisualSetting::Glass(enabled));
+            }
+        });
+    }
+    {
+        let weak = app.as_weak();
+        let settings = Arc::clone(&settings);
+        app.on_visual_reset_requested(move || {
+            let Some(app) = weak.upgrade() else { return };
+            if !app.get_settings_busy() {
+                sync_visual_settings(&app, &settings, VisualSetting::Reset);
             }
         });
     }
@@ -441,6 +478,8 @@ fn sync_settings(
                         Some(PathSetting::Games) => "Каталог игр сохранён.",
                     };
                     app.set_settings_hint(message.into());
+                    app.set_card_hover_index(next.card_hover.index());
+                    app.set_liquid_glass(next.liquid_glass);
                     *lock_settings(&settings) = next;
                 }
                 Err(message) => app.set_settings_hint(message.into()),
@@ -460,6 +499,52 @@ fn sync_settings(
     }) {
         app.set_settings_busy(false);
         app.set_settings_hint(format!("Не удалось запустить обработку настроек: {err}").into());
+    }
+}
+
+enum VisualSetting {
+    Hover(CardHover),
+    Glass(bool),
+    Reset,
+}
+
+/// Share the settings-busy guard with path edits, but do not rescan Steam
+/// or change the strict versioned profile for a visual preference.
+fn sync_visual_settings(app: &AppWindow, settings: &SharedSettings, change: VisualSetting) {
+    app.set_settings_busy(true);
+    let weak = app.as_weak();
+    let state = Arc::clone(settings);
+    let mut next = lock_settings(settings).clone();
+    match change {
+        VisualSetting::Hover(effect) => next.card_hover = effect,
+        VisualSetting::Glass(enabled) => next.liquid_glass = enabled,
+        VisualSetting::Reset => {
+            next.card_hover = CardHover::None;
+            next.liquid_glass = false;
+        }
+    }
+    if let Err(err) = std::thread::Builder::new().spawn(move || {
+        let result = next.save(&settings_file_path());
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(app) = weak.upgrade() else { return };
+            app.set_settings_busy(false);
+            if let Err(err) = result {
+                let saved = lock_settings(&state);
+                app.set_card_hover_index(saved.card_hover.index());
+                app.set_liquid_glass(saved.liquid_glass);
+                app.set_status_hint(format!("Не удалось сохранить оформление: {err}").into());
+            } else {
+                app.set_card_hover_index(next.card_hover.index());
+                app.set_liquid_glass(next.liquid_glass);
+                *lock_settings(&state) = next;
+            }
+        });
+    }) {
+        app.set_settings_busy(false);
+        let saved = lock_settings(settings);
+        app.set_card_hover_index(saved.card_hover.index());
+        app.set_liquid_glass(saved.liquid_glass);
+        app.set_status_hint(format!("Не удалось сохранить оформление: {err}").into());
     }
 }
 

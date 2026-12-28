@@ -1,5 +1,5 @@
 import { ComboBox, ListView, LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
-import { Action, NavItem, Toggle, Hint, Theme } from "controls.slint";
+import { Action, GlassSurface, NavItem, Toggle, Hint, Theme } from "controls.slint";
 import { Cover, Star, StatusBadge, GameEntry, GameStatus } from "games.slint";
 
 export struct Collection { name: string, count: int, member: bool }
@@ -39,18 +39,24 @@ export component Appearance inherits Rectangle {
     callback edited;
     callback reset;
     in property <bool> available;
+    in property <bool> hover-available;
+    callback hover-chosen(int);
+    callback glass-chosen(bool);
     in property <string> message;
     in property <string> theme-location;
     callback transfer(bool);
-    background: Theme.panel;
+    background: Theme.material-enabled ? transparent : Theme.panel;
     border-radius: 14px;
+    // The settings switch gives immediate visual feedback. This large
+    // scrolling panel deliberately uses no GPU backdrop pass.
+    if Theme.material-enabled : GlassSurface { tint-alpha: 0.90; blur-radius: 0px; }
     VerticalLayout {
         padding: 20px;
         spacing: 12px;
         HorizontalLayout {
             cross-axis-alignment: center;
             Text { text: "Оформление"; color: Theme.text; font-size: 18px; font-weight: 650; horizontal-stretch: 1; }
-            Action { label: "Вернуть стандартное"; enabled: root.available; tab: true; icon: @image-url("icons/refresh.svg"); clicked => { root.reset(); } }
+            Action { label: "Вернуть стандартное"; enabled: root.available && root.hover-available; tab: true; icon: @image-url("icons/refresh.svg"); clicked => { root.reset(); } }
         }
         HorizontalLayout {
             height: 36px;
@@ -155,6 +161,49 @@ export component Appearance inherits Rectangle {
             text: "Выше — карточки в сетке меньше, строки списка ниже. На экране помещается больше игр. Ниже — карточки и строки крупнее.";
         }
         HorizontalLayout {
+            height: 36px;
+            spacing: 8px;
+            cross-axis-alignment: center;
+            Text {
+                text: "Эффект при наведении";
+                wrap: word-wrap;
+                font-size: Theme.body-size;
+                color: Theme.text;
+                horizontal-stretch: 1;
+            }
+            ComboBox {
+                width: min(218px, root.width * 0.53);
+                height: 36px;
+                accessible-label: "Эффект при наведении карточки";
+                enabled: root.hover-available;
+                model: ["Нет", "Парение", "Стеклянная кромка", "Лёгкий наклон"];
+                current-index <=> Theme.card-hover-index;
+                selected => { root.hover-chosen(Theme.card-hover-index); }
+            }
+        }
+        if Theme.card-hover-index == 3 : Hint {
+            text: "Лёгкий наклон реагирует на указатель в 2D.";
+        }
+        if Theme.reduced-motion && Theme.card-hover-index != 0 : Hint {
+            text: "В Windows отключены эффекты анимации — при наведении только рамка.";
+        }
+        Toggle {
+            label: "Жидкое стекло";
+            enabled: root.hover-available;
+            checked: Theme.liquid-glass;
+            toggled => {
+                if root.hover-available {
+                    Theme.liquid-glass = !Theme.liquid-glass;
+                    root.glass-chosen(Theme.liquid-glass);
+                }
+            }
+        }
+        if Theme.liquid-glass : Hint {
+            text: !Theme.transparency-allowed ? "Системная прозрачность отключена: сплошные панели."
+                : Theme.glass-blur-supported ? "GPU: матовое стекло с размытием фона, светлая кромка и объёмные кнопки. Без оптического преломления."
+                : "Программная отрисовка: полупрозрачные панели, светлая кромка и объёмные кнопки. Без размытия и преломления.";
+        }
+        HorizontalLayout {
             spacing: 8px;
             cross-axis-alignment: center;
             Text { text: "Файл темы"; color: Theme.text; horizontal-stretch: 1; }
@@ -222,9 +271,11 @@ export component GameDetails inherits Rectangle {
     callback cover-folder;
     callback refresh-art;
     private property <bool> small: root.height < 500px;
-    background: Theme.panel;
+    background: Theme.material-enabled ? transparent : Theme.panel;
     border-radius: 16px;
     clip: true;
+    // AppWindow places the real material immediately under this rounded
+    // clipped card. The contents and all input remain in this component.
     TouchArea { scroll-event(event) => { accept } }
     VerticalLayout {
         Rectangle {
@@ -232,14 +283,14 @@ export component GameDetails inherits Rectangle {
             Cover { game: root.game; large: true; }
             Rectangle { background: @linear-gradient(0deg, #090b13f5, #090b131a); }
             Action {
-                x: 12px; y: 12px; height: 32px; width: 164px; glass: true;
+                x: 12px; y: 12px; height: 32px; width: 164px; glass: true; liquid-material: true;
                 label: root.designing ? "К карточке" : "Оформление игры";
                 enabled: root.editable;
                 clicked => { root.designing = !root.designing; }
             }
             Action {
                 x: parent.width - self.width - 12px; y: 12px;
-                width: 32px; height: 32px; glass: true; square: true;
+                width: 32px; height: 32px; glass: true; square: true; liquid-material: true;
                 description: "Закрыть карточку";
                 icon: @image-url("icons/close.svg");
                 clicked => { root.close(); }
@@ -294,7 +345,7 @@ export component GameDetails inherits Rectangle {
                 } }
                 Rectangle { horizontal-stretch: 1; }
                 Hint { text: "Только в RustSteam"; }
-                Action { label: root.checking ? "Проверка…" : "Применить"; primary: true; enabled: !root.checking;
+                Action { label: root.checking ? "Проверка…" : "Применить"; primary: true; liquid-material: true; enabled: !root.checking;
                     width: 136px; height: 40px; clicked => { root.apply-design(); } }
             }
         }
@@ -310,7 +361,7 @@ export component GameDetails inherits Rectangle {
                     Action {
                         label: root.gamepad ? "Играть · A" : "Играть";
                         width: 162px; height: 48px; label-size: 16px;
-                        primary: true; icon: @image-url("icons/play.svg"); clicked => { root.launch(); }
+                        primary: true; liquid-material: true; icon: @image-url("icons/play.svg"); clicked => { root.launch(); }
                     }
                     StatusBadge { status: root.game.status; update-requested => { root.steam(); } }
                     Text {
@@ -402,7 +453,8 @@ export component CollectionDialog inherits Rectangle {
     width: 410px;
     height: root.error == "" ? 184px : 216px;
     border-radius: 16px;
-    background: Theme.panel;
+    background: Theme.material-enabled ? transparent : Theme.panel;
+    if Theme.material-enabled : GlassSurface { tint: Theme.sidebar; tint-alpha: Theme.glass-blur-supported ? 0.85 : 0.94; blur-radius: 9px; }
     TouchArea { }
     VerticalLayout {
         padding: 22px;
@@ -420,9 +472,9 @@ export component CollectionDialog inherits Rectangle {
         HorizontalLayout {
             spacing: 8px;
             alignment: end;
-            Action { label: "Отмена"; clicked => { root.close(); } }
+            Action { label: "Отмена"; liquid-material: true; material-blur: false; clicked => { root.close(); } }
             Action {
-                primary: true;
+                primary: true; liquid-material: true; material-blur: false;
                 label: root.removing ? "Удалить" : root.pinning ? "Создать и закрепить"
                     : root.adding-game ? "Создать и добавить" : "Создать";
                 enabled: root.removing || root.name != "";

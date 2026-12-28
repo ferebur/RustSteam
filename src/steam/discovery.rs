@@ -391,6 +391,7 @@ mod tests {
         let settings = Settings {
             steam_path: Some(root.clone()),
             games_path: Some(common.clone()),
+            ..Settings::default()
         };
         let result = super::discover_for_settings(&settings).unwrap();
         assert!(matches!(

@@ -23,6 +23,8 @@ export component LibraryPage inherits Rectangle {
     in property <int> columns: 1;
     in property <bool> show-focus;
     in property <bool> gamepad;
+    in property <bool> motion-active;
+    pure callback visible-streak([GameEntry], int, int) -> bool;
     callback set-view(int);
     callback clear;
     callback rebuild;
@@ -36,9 +38,37 @@ export component LibraryPage inherits Rectangle {
     private property <bool> narrow: root.width < 750px;
     private property <bool> couch: root.layout-mode == 3;
     private property <bool> grid: root.couch || root.layout-mode == 0;
+    // Fixed breathing room for the first row, so hover never clips its top.
+    private property <length> hover-top: root.grid && Theme.card-hover-index != 0 && !Theme.reduced-motion
+        ? (root.couch ? 22px : 18px) : 0px;
+    private property <int> hover-row: -1;
+    private property <int> hover-id: 0;
     private property <[string]> sort-names: ["По названию", "По запуску", "По размеру", "По обновлению"];
     private property <bool> show-featured: !root.couch && root.show-hero && root.height >= 446px && root.query == "" && root.filter == Filter.all
         && root.feature-count > 0 && root.scope != Scope.hidden;
+    // The ListView virtualizes rows. Only run one clock if a streak is in
+    // the visible range (including the non-scrolling carousel).
+    private property <int> cards-per-row: root.grid ? max(1, root.columns) : 1;
+    private property <length> visible-cell-width: max(1px, (list.content-width - (root.cards-per-row - 1) * Theme.gap) / root.cards-per-row);
+    private property <length> visible-row-height: root.couch ? min(max(145px, body.height), root.visible-cell-width * 0.467 + 74px + Theme.gap)
+        : root.grid ? root.visible-cell-width * 0.467 + 62px + Theme.gap : (root.layout-mode == 1 ? 72px : 46px) + Theme.row-adjust;
+    private property <int> first-visible: max(0, floor((-list.content-y - root.hover-top) / max(1px, root.visible-row-height))) * root.cards-per-row;
+    private property <int> end-visible: min(root.games.length, ceil((list.height - list.content-y - root.hover-top) / max(1px, root.visible-row-height)) * root.cards-per-row);
+    private property <bool> animate-streaks: root.motion-active && (
+        (root.show-featured && root.featured.streak > 0)
+        || (list.height > 0px && root.visible-streak(root.games, root.first-visible, root.end-visible)));
+    private property <int> flame-phase;
+    private property <int> ignite-tick;
+    Timer {
+        interval: 125ms;
+        running: root.animate-streaks;
+        triggered => {
+            root.flame-phase = mod(root.flame-phase + 1, 4);
+            if root.show-featured && root.featured.streak > 0 && root.ignite-tick < 4 {
+                root.ignite-tick += 1;
+            }
+        }
+    }
     vertical-stretch: 1;
     changed game-index => { root.reveal(); }
     changed columns => { root.reveal(); }
@@ -59,8 +89,10 @@ export component LibraryPage inherits Rectangle {
         width: root.width; height: root.height;
         spacing: Theme.gap + 1px;
         if root.show-featured : Spotlight {
-            height: min(150px, max(root.width < 680px ? 150px : 140px, root.height * 0.21));
+            height: min(150px, max(root.width < 680px ? 150px : 140px, root.height * 0.21)) + self.title-extra;
             compact: true;
+            flame-phase: root.animate-streaks ? root.flame-phase : 0;
+            ignite-tick: root.animate-streaks ? root.ignite-tick : 4;
             game: root.featured;
             count: root.feature-count;
             index: root.feature-index;
@@ -77,7 +109,7 @@ export component LibraryPage inherits Rectangle {
             cross-axis-alignment: center;
             for name[i] in ["Все", "Запускались", "Обновления"] : Action {
                 label: name;
-                tab: true;
+                tab: true; liquid-material: true; material-blur: false;
                 active: root.filter == (i == 0 ? Filter.all : i == 1 ? Filter.played : Filter.updates);
                 clicked => {
                     root.filter = i == 0 ? Filter.all : i == 1 ? Filter.played : Filter.updates;
@@ -91,12 +123,13 @@ export component LibraryPage inherits Rectangle {
                 square: root.width < 805px;
                 description: "Диван · управление геймпадом (F8)";
                 active: root.couch;
-                tab: true;
+                tab: true; liquid-material: true; material-blur: false;
                 clicked => { root.set-view(root.couch ? 0 : 3); }
             }
             Action {
                 icon: @image-url("icons/sort.svg");
                 description: "Сортировка";
+                liquid-material: true; material-blur: false;
                 label: root.width < 702px ? "" : root.sort-names[root.sort-mode];
                 square: root.width < 702px;
                 clicked => { sorter.show(); }
@@ -129,7 +162,7 @@ export component LibraryPage inherits Rectangle {
                 width: 34px;
                 height: 34px;
                 square: true;
-                tab: true;
+                tab: true; liquid-material: true; material-blur: false;
                 icon: i == 0 ? @image-url("icons/library.svg") : i == 1 ? @image-url("icons/list.svg") : @image-url("icons/compact.svg");
                 description: name;
                 active: root.layout-mode == i;
@@ -143,12 +176,15 @@ export component LibraryPage inherits Rectangle {
                 visible: root.games.length > 0;
                 for line in ceil(root.games.length / max(1, root.columns)) : Rectangle {
                     private property <length> cell-width: (self.width - (root.columns - 1) * Theme.gap) / root.columns;
-                    height: root.couch ? min(max(145px, body.height), self.cell-width * 0.467 + 74px + Theme.gap)
+                    private property <length> row-base: root.couch ? min(max(145px, body.height), self.cell-width * 0.467 + 74px + Theme.gap)
                         : root.grid ? self.cell-width * 0.467 + 62px + Theme.gap : (root.layout-mode == 1 ? 72px : 46px) + Theme.row-adjust;
+                    height: self.row-base + (line == 0 ? root.hover-top : 0px);
+                    z: root.hover-row == line ? 3 : 0;
                     if !root.grid : GameRow {
                         game: root.games[line];
                         highlighted: root.show-focus && root.game-index == line;
                         compact: root.layout-mode == 2;
+                        flame-phase: root.animate-streaks ? root.flame-phase : 0;
                         editable: root.editable;
                         launch => { root.launch(self.game.app-id); }
                         favorite => { root.favorite(self.game.app-id); }
@@ -159,11 +195,23 @@ export component LibraryPage inherits Rectangle {
                         game: root.games[line * root.columns + column];
                         highlighted: root.show-focus && root.game-index == line * root.columns + column;
                         couch: root.couch;
+                        flame-phase: root.animate-streaks ? root.flame-phase : 0;
                         editable: root.editable;
                         x: column * (parent.cell-width + Theme.gap);
-                        y: 0px;
+                        y: line == 0 ? root.hover-top : 0px;
                         width: parent.cell-width;
-                        height: parent.height - Theme.gap;
+                        height: parent.row-base - Theme.gap;
+                        left-edge: column == 0;
+                        right-edge: column == root.columns - 1;
+                        hover-changed(active) => {
+                            if active {
+                                root.hover-row = line;
+                                root.hover-id = self.game.app-id;
+                            } else if root.hover-id == self.game.app-id {
+                                root.hover-row = -1;
+                                root.hover-id = 0;
+                            }
+                        }
                         launch => { root.launch(self.game.app-id); }
                         favorite => { root.favorite(self.game.app-id); }
                         details => { root.details(self.game.app-id); }
