@@ -64,7 +64,7 @@ fn dice_interaction_timing() {
     let mut idle_redraws = 0;
     for _ in 0..9 {
         let at = Instant::now();
-        click(&window, 1014., 40.);
+        click(&window, 1128., 40.);
         assert!(
             app.get_details_open(),
             "dice hit test must open the selected game"
@@ -167,7 +167,7 @@ fn details_continuous_timing() {
     // count a frame only when the framework requests repainting.
     for open in [false, true] {
         if open {
-            click(&window, 1014., 40.);
+            click(&window, 1128., 40.);
             assert!(app.get_details_open());
         }
         for _ in 0..50 {

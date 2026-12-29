@@ -357,8 +357,8 @@ export component StoragePage inherits Rectangle {
                         color: Theme.muted; font-size: 13px;
                     }
                 }
-                // The thin ruler keeps the true shares. The controls below it
-                // reserve usable space even for neighbouring sub-pixel items.
+                // The interactive strip reserves usable space
+                // even for neighbouring sub-pixel items.
                 bar := FocusScope {
                     height: 24px;
                     enabled: root.group.items.length > 0;
@@ -401,14 +401,6 @@ export component StoragePage inherits Rectangle {
                     }
                     if root.group.items.length == 0 : Rectangle {
                         height: 12px; border-radius: 4px; background: Theme.line;
-                    }
-                    if bar.enlarged && root.group.size-text != "—" : Rectangle {
-                        y: 0px; height: 3px;
-                        for entry[index] in root.group.items : Rectangle {
-                            x: parent.width * entry.offset;
-                            width: min(parent.width * entry.share, parent.width - self.x);
-                            background: Usage.tint(index);
-                        }
                     }
                     strip := Flickable {
                         y: bar.enlarged ? 5px : 0px;

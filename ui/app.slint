@@ -20,6 +20,61 @@ export enum PadAction { up, down, left, right, confirm, back, next-view }
 
 // Physical pixels in the main window's client area.
 
+// One right-anchored surface: the text and search move, the dice does not.
+// A critically damped Slint spring retargets smoothly without a persistent timer.
+component RandomGameAction inherits Rectangle {
+    in property <bool> enabled: true;
+    callback clicked;
+    private property <float> reveal: root.enabled && (button.hovered || button.keyboard-focused) ? 1.0 : 0.0;
+    private property <float> phase: clamp(root.reveal, 0.0, 1.0);
+    animate reveal {
+        duration: 170ms;
+        easing: spring(0);
+        enabled: !Theme.reduced-motion;
+    }
+    width: 38px + 114px * root.phase;
+    height: 38px;
+    horizontal-stretch: 0;
+    button := Action {
+        width: root.width;
+        height: root.height;
+        square: root.phase < 0.01;
+        liquid-material: true;
+        // Morph the compact control without a new backdrop pass.
+        material-blur: false;
+        border-radius: (Theme.material-enabled ? 12px : 9px) + 4px * root.phase;
+        description: "Случайная игра";
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+    Rectangle {
+        x: 0px; y: 0px;
+        width: max(0px, root.width - 38px);
+        height: root.height;
+        clip: true;
+        Text {
+            x: parent.width - self.width;
+            width: 114px;
+            height: parent.height;
+            text: "Случайная игра";
+            color: Theme.text;
+            opacity: clamp((root.phase - 0.30) / 0.65, 0.0, 1.0) * (root.enabled ? 1.0 : 0.6);
+            font-size: 13px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    Image {
+        x: root.width - 27.5px;
+        y: (root.height - self.height) / 2;
+        width: 17px;
+        height: 17px;
+        source: @image-url("icons/dice.svg");
+        colorize: Theme.text;
+        opacity: root.enabled ? 1.0 : 0.6;
+    }
+}
 // Steam owns the queue. An active page can rescan a known download job.
 component DownloadRow inherits Rectangle {
     in property <GameEntry> game;
@@ -787,21 +842,9 @@ export component AppWindow inherits Window {
                     enabled: root.editable;
                     clicked => { root.editing-home = !root.editing-home; }
                 }
-                if root.library : Rectangle {
-                    // Reserve the label's room once; hovering or using Tab
-                    // never shifts the search box or Refresh.
-                    width: root.width < 950px ? 38px : 152px;
-                    height: 38px;
-                    dice := Action {
-                        x: 0px; height: 38px;
-                        width: parent.width > 38px && (self.hovered || self.keyboard-focused) ? parent.width : 38px;
-                        square: self.width == 38px; liquid-material: true;
-                        icon: @image-url("icons/dice.svg");
-                        label: self.square ? "" : "Случайная игра";
-                        description: "Случайная игра";
-                        enabled: root.game-entries.length > 0;
-                        clicked => { root.surprise(); }
-                    }
+                if root.library : RandomGameAction {
+                    enabled: root.game-entries.length > 0;
+                    clicked => { root.surprise(); }
                 }
                 if root.downloads : Action {
                     primary: true; liquid-material: true;

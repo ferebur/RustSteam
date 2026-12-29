@@ -449,18 +449,58 @@ fn card_hover_keeps_clicks_and_neighbours_stable(window: &MinimalSoftwareWindow)
     app.set_card_hover_index(0);
     app.set_liquid_glass(false);
     let plain = hover_frame(window, 100., 50.);
+    let expanded = hover_frame(window, 1128., 40.);
+    assert_ne!(
+        pixel(&plain, 675, 28),
+        pixel(&expanded, 675, 28),
+        "search must move left as dice expands"
+    );
+    assert_eq!(pixel(&plain, 1175, 30), pixel(&expanded, 1175, 30));
+    let bright_dice = |frame: &SharedPixelBuffer<Rgb8Pixel>| {
+        (1119..1137)
+            .flat_map(|x| (32..49).map(move |y| (x, y)))
+            .filter(|&(x, y)| pixel(frame, x, y).iter().all(|&v| v > 200))
+            .collect::<Vec<_>>()
+    };
+    assert!(!bright_dice(&plain).is_empty());
+    assert_eq!(
+        bright_dice(&plain),
+        bright_dice(&expanded),
+        "dice must not move"
+    );
+    let label_hovered = hover_frame(window, 1014., 40.);
+    assert_eq!(pixel(&expanded, 675, 28), pixel(&label_hovered, 675, 28));
+    assert!(!app.get_details_open(), "hover must never open a game");
+    let restored = hover_frame(window, 100., 50.);
+    assert_eq!(pixel(&plain, 675, 28), pixel(&restored, 675, 28));
+    capture_hover(&plain, "dice-collapsed");
+    capture_hover(&expanded, "dice-expanded");
+    app.set_reduced_motion(true);
+    window.dispatch_event(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(1128., 40.),
+    });
+    assert_eq!(
+        pixel(&draw(window), 675, 28),
+        pixel(&expanded, 675, 28),
+        "reduced motion should reveal without animation"
+    );
+    window.dispatch_event(WindowEvent::PointerMoved {
+        position: LogicalPosition::new(100., 50.),
+    });
+    assert_eq!(pixel(&draw(window), 675, 28), pixel(&plain, 675, 28));
+    app.set_reduced_motion(false);
     app.set_liquid_glass(true);
     app.set_transparency_allowed(true);
     let collapsed = hover_frame(window, 100., 50.);
-    let material = hover_frame(window, 1014., 40.);
+    let material = hover_frame(window, 1128., 40.);
     assert_ne!(
-        pixel(&collapsed, 1128, 25),
-        pixel(&material, 1128, 25),
+        pixel(&collapsed, 675, 28),
+        pixel(&material, 675, 28),
         "the glass dice must expand into its label area"
     );
     assert_eq!(pixel(&collapsed, 1175, 30), pixel(&material, 1175, 30));
     capture_hover(&material, "liquid-glass-software");
-    assert_ne!(pixel(&plain, 1128, 25), pixel(&material, 1128, 25));
+    assert_ne!(pixel(&expanded, 675, 28), pixel(&material, 675, 28));
     app.set_transparency_allowed(false);
     let opaque = hover_frame(window, 100., 50.);
     assert_eq!(pixel(&plain, 1128, 25), pixel(&opaque, 1128, 25));
@@ -775,10 +815,8 @@ fn library_clicks_keyboard_and_saved_profile() {
     assert_eq!(observed.try_iter().count(), 0);
     // The dice opens one of the currently visible games, never launches it.
     app.on_game_clicked(|_| panic!("the dice must not launch a game"));
-    window.dispatch_event(WindowEvent::PointerMoved {
-        position: LogicalPosition::new(1014., 40.),
-    });
-    capture(&window, "dice-label-1220");
+    let expanded = hover_frame(&window, 1128., 40.);
+    capture_hover(&expanded, "dice-label-1220");
     click(&window, 1014., 40.);
     assert!(app.get_details_open());
     assert!((1..=3).contains(&app.get_selected_game().app_id));
@@ -787,7 +825,7 @@ fn library_clicks_keyboard_and_saved_profile() {
     click(&window, 72., 186.);
     assert!(!app.get_details_open());
     assert_eq!(app.get_scope(), Scope::All);
-    click(&window, 1014., 40.);
+    click(&window, 1128., 40.);
     assert!(app.get_details_open());
     key(&window, Key::Escape);
     assert!(!app.get_details_open());
@@ -1463,8 +1501,7 @@ fn storage_workflow(window: &MinimalSoftwareWindow, events: &Receiver<Event>) {
     for width in [1220, 780, 1440] {
         window.set_size(PhysicalSize::new(width, 790));
         let frame = hover_frame(window, 100., 50.);
-        // The narrow reference ruler can span the entire width. Take
-        // the middle of the colored rows to hit the actual controls.
+        // Only the main segmented band must be visible, even for tiny shares.
         let bands: Vec<_> = (70..245)
             .filter(|&row| {
                 (0..width as usize)
@@ -1473,7 +1510,11 @@ fn storage_workflow(window: &MinimalSoftwareWindow, events: &Receiver<Event>) {
                     > width as usize / 3
             })
             .collect();
-        assert!(!bands.is_empty());
+        assert!(bands.len() >= 10, "main storage band missing at {width}");
+        assert!(
+            bands.windows(2).all(|rows| rows[1] == rows[0] + 1),
+            "unexpected second ruler at {width}"
+        );
         let row = bands[bands.len() / 2];
         let mut centers = Vec::new();
         for (rank, color) in colors.iter().enumerate() {
