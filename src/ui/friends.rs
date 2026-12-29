@@ -181,7 +181,7 @@ pub(super) fn wire_with(app: &AppWindow, fetch: Arc<Fetch>) {
     let request = fetch.clone();
     app.on_load_friends(move |id, key| {
         let Some(app) = weak.upgrade() else { return };
-        if !app.get_friends_open() || app.get_friends_loading() {
+        if !app.get_friends_enabled() || !app.get_friends_open() || app.get_friends_loading() {
             return;
         }
         app.set_friend_rows(ModelRc::default());
@@ -201,7 +201,10 @@ pub(super) fn wire_with(app: &AppWindow, fetch: Arc<Fetch>) {
         std::thread::spawn(move || {
             let result = fetch(&input).and_then(|s| list_ids(&s));
             let _ = weak.upgrade_in_event_loop(move |app| {
-                if guard.load(Ordering::Relaxed) != rev || !app.get_friends_open() {
+                if guard.load(Ordering::Relaxed) != rev
+                    || !app.get_friends_enabled()
+                    || !app.get_friends_open()
+                {
                     return;
                 }
                 app.set_friends_loading(false);
@@ -232,7 +235,11 @@ pub(super) fn wire_with(app: &AppWindow, fetch: Arc<Fetch>) {
     app.on_friend_profile(move |id| {
         let Some(app) = weak.upgrade() else { return };
         let id = id.as_str();
-        if app.get_friends_loading() || !app.get_friends_open() || !valid_id(id) {
+        if app.get_friends_loading()
+            || !app.get_friends_enabled()
+            || !app.get_friends_open()
+            || !valid_id(id)
+        {
             return;
         }
         let rows = app.get_friend_rows();
@@ -250,7 +257,10 @@ pub(super) fn wire_with(app: &AppWindow, fetch: Arc<Fetch>) {
         std::thread::spawn(move || {
             let result = fetch(&input).and_then(|s| parse_profile(&s));
             let _ = weak.upgrade_in_event_loop(move |app| {
-                if guard.load(Ordering::Relaxed) != rev || !app.get_friends_open() {
+                if guard.load(Ordering::Relaxed) != rev
+                    || !app.get_friends_enabled()
+                    || !app.get_friends_open()
+                {
                     return;
                 }
                 app.set_friends_loading(false);

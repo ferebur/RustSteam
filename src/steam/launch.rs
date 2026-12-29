@@ -11,6 +11,8 @@ const STEAM_RUN_SCHEME: &str = "steam://run/";
 pub enum LaunchError {
     /// The app id cannot be launched through the protocol.
     InvalidAppId(u32),
+    /// The current process cannot update the existing Steam user key.
+    RegistryDenied,
     /// The OS could not dispatch the launch request.
     Open(String),
 }
@@ -19,6 +21,9 @@ impl fmt::Display for LaunchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             LaunchError::InvalidAppId(id) => write!(f, "недопустимый app id: {id}"),
+            LaunchError::RegistryDenied => f.write_str(
+                "Нет доступа к записи в реестр Steam. Откройте Steam отдельно и запустите игру из его библиотеки.",
+            ),
             LaunchError::Open(err) => write!(f, "не удалось открыть ссылку Steam: {err}"),
         }
     }
@@ -40,22 +45,40 @@ pub fn run_url(app_id: u32) -> Result<String, LaunchError> {
 ///
 /// `open` is injected so the wiring can be tested without touching the OS;
 /// [`launch`] plugs in the real Windows handler.
-pub fn launch_with<F>(app_id: u32, mut open: F) -> Result<(), LaunchError>
+pub fn launch_with<F>(app_id: u32, open: F) -> Result<(), LaunchError>
 where
     F: FnMut(&str) -> std::io::Result<()>,
 {
-    let url = run_url(app_id)?;
-    open(&url).map_err(|err| LaunchError::Open(err.to_string()))
+    checked_run(app_id, || Ok(()), open)
 }
 
-/// Launches a game through the handler registered for the `steam://` scheme.
-///
-/// The request is fire-and-forget: it returns after starting the Windows
-/// URL dispatcher, not when Steam finishes anything. If no handler is registered the
-/// error surfaces only later, from Steam's own dialog.
+// A missing key (e.g. first launch) is inconclusive. Only block an explicit
+// denial. Never repair permissions, create a key or launch an elevated helper.
+fn checked_run(
+    app_id: u32,
+    access: impl FnOnce() -> std::io::Result<()>,
+    open: impl FnOnce(&str) -> std::io::Result<()>,
+) -> Result<(), LaunchError> {
+    let url = run_url(app_id)?;
+    if access().is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied) {
+        return Err(LaunchError::RegistryDenied);
+    }
+    open(&url).map_err(|e| LaunchError::Open(e.to_string()))
+}
+
+/// Check access from this process before handing a Steam URL to Windows.
+/// A successful hand-off is not evidence that a game actually started.
 #[cfg(windows)]
 pub fn launch(app_id: u32) -> Result<(), LaunchError> {
-    launch_with(app_id, open_steam_url)
+    checked_run(
+        app_id,
+        || {
+            winreg::HKCU
+                .open_subkey_with_flags(r"Software\Valve\Steam", winreg::enums::KEY_SET_VALUE)
+                .map(drop)
+        },
+        open_url,
+    )
 }
 
 /// Open the game's library page so the user can update without launching.
@@ -126,11 +149,18 @@ fn open_url(url: &str) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    std::process::Command::new("cmd.exe")
+    let status = std::process::Command::new("cmd.exe")
         .creation_flags(CREATE_NO_WINDOW)
         .args(["/d", "/c", "start", "", url])
-        .spawn()
-        .map(|_| ())
+        .status()?;
+    // Wait for the short-lived URL dispatcher on the worker, never the game.
+    if status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(
+            "Windows не приняла ссылку. Проверьте установку Steam.",
+        ))
+    }
 }
 
 #[cfg(test)]
@@ -207,6 +237,41 @@ mod tests {
             "steam://nav/games/details/440"
         );
         assert_eq!(super::details_url(0), Err(LaunchError::InvalidAppId(0)));
+    }
+
+    #[test]
+    fn astroneer_registry_denial_stops_before_dispatch() {
+        let denied = super::checked_run(
+            361420,
+            || Err(std::io::ErrorKind::PermissionDenied.into()),
+            |_| panic!("must not dispatch from a restricted process"),
+        );
+        assert_eq!(denied, Err(LaunchError::RegistryDenied));
+        assert!(denied.unwrap_err().to_string().contains("реестр Steam"));
+    }
+
+    #[test]
+    fn astroneer_handoff_is_once_and_never_assumes_the_game_started() {
+        use std::io::ErrorKind;
+        for probe in [Ok(()), Err(ErrorKind::NotFound.into())] {
+            let mut requests = Vec::new();
+            super::checked_run(
+                361420,
+                || probe,
+                |url| {
+                    requests.push(url.to_owned());
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(requests, ["steam://run/361420"]);
+        }
+        let failure = super::checked_run(361420, || Ok(()), |_| Err(ErrorKind::NotFound.into()));
+        assert!(matches!(failure, Err(LaunchError::Open(_))));
+        assert_eq!(
+            super::checked_run(0, || panic!(), |_| panic!()),
+            Err(LaunchError::InvalidAppId(0))
+        );
     }
 
     #[test]

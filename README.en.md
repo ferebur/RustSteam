@@ -61,7 +61,7 @@ On its first launch, RustSteam discovers libraries using Steam's data. If games 
 
 RustSteam reads local manifests and retrieves covers from Steam's cache. Game launches are handed off to the official client through `steam://run/<app_id>`. Steam manages installation, authentication, and the update queue.
 
-Collections, notes, and appearance settings are stored in `%APPDATA%\RustSteam\profile.txt`. They are shared by the current Windows user and do not sync with a Steam account. The built-in web chat uses WebView2.
+Collections, notes, and appearance settings are stored in `%APPDATA%\RustSteam\profile.txt`. They are shared by the current Windows user and do not sync with a Steam account. Steam Friends and Liquid Glass are off by default under Experimental features at the bottom of Settings. If enabled, Steam Friends can fetch the list on request through the official Steam Web API using your SteamID64 and personal API key. The key is not saved or required when the feature is off. Messaging is not supported.
 
 Details about [implemented features and checks](docs/STATUS.md) and [performance measurements](docs/performance-2026-12-23.md) are available in the documentation (Russian).
 

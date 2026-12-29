@@ -300,8 +300,8 @@ export component GameCard inherits Rectangle {
     private property <length> extra-width: root.left-edge && root.right-edge ? 0px : root.width * root.scale-extra * root.progress;
     private property <length> extra-height: root.height * root.scale-extra * root.progress;
     private property <bool> edge-glass: root.floating && Theme.card-hover-index == 2 && Theme.transparency-allowed;
-    z: root.floating ? 3 : 0;
-    changed floating => { root.hover-changed(root.floating); }
+    z: root.moving ? 3 : root.floating ? 1 : 0;
+    changed moving => { root.hover-changed(root.moving); }
 
     accessible-role: button;
     accessible-label: "Открыть карточку " + root.game.name;
@@ -326,9 +326,12 @@ export component GameCard inherits Rectangle {
             background: hit.has-hover && !(Theme.reduced-motion && Theme.card-hover-index != 0)
                 ? Theme.raised : Theme.panel;
             animate background { duration: 100ms; enabled: !Theme.reduced-motion; }
-            drop-shadow-color: root.floating ? #000000.with-alpha(root.progress * 0.28) : transparent;
-            drop-shadow-blur: root.floating ? 8px : 0px;
-            drop-shadow-offset-y: root.floating ? 5px : 0px;
+            // Fast passes over the grid do not need a changing blur mask.
+            // Fade the full shadow in as the card reaches its raised position.
+            private property <float> depth: max(0, (root.progress - 0.8) * 5);
+            drop-shadow-color: self.depth > 0 ? #000000.with-alpha(self.depth * 0.28) : transparent;
+            drop-shadow-blur: self.depth > 0 ? 8px : 0px;
+            drop-shadow-offset-y: self.depth > 0 ? 5px : 0px;
             Cover {
                 y: 0px;
                 height: visual.height - root.footer + (root.edge-glass ? 16px : 0px);

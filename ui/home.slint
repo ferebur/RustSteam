@@ -1,11 +1,11 @@
 import { ScrollView, ListView } from "std-widgets.slint";
 import { Action, EmptyState, GlassSurface, Hint, NavItem, Theme, Toggle } from "controls.slint";
 import { GameEntry, GameRow, Spotlight } from "games.slint";
-import { Collection, Edit } from "personal.slint";
+import { Collection, Edit, NoteCheck, DeleteNote } from "personal.slint";
 
 export enum HomeKind { recent, downloads, friends, notes, collection }
 export struct HomeBlock { kind: HomeKind, shown: bool }
-export struct HomeNote { app-id: int, name: string, text: string }
+export struct HomeNote { app-id: int, name: string, text: string, done: bool }
 export struct HomeData {
     blocks: [HomeBlock],
     visible: [HomeKind],
@@ -21,12 +21,10 @@ component BlockIcon inherits Rectangle {
     in property <HomeKind> kind;
     height: 36px;
     width: 36px;
-    border-radius: 10px;
-    background: Theme.accent.with-alpha(0.1);
     Image {
-        width: 19px;
-        height: 19px;
-        colorize: Theme.accent;
+        width: 21px;
+        height: 21px;
+        colorize: root.kind == HomeKind.notes ? Theme.accent : Theme.muted;
         source: root.kind == HomeKind.recent ? @image-url("icons/clock.svg")
             : root.kind == HomeKind.downloads ? @image-url("icons/download.svg")
             : root.kind == HomeKind.friends ? @image-url("icons/friends.svg")
@@ -40,12 +38,18 @@ component Panel inherits Rectangle {
     in property <string> subtitle;
     in property <string> button;
     callback clicked;
-    background: Theme.material-enabled ? transparent : Theme.panel;
+    background: transparent;
     border-radius: 14px;
     // Repeated content blocks stay cheap; translucent tint, not per-panel blur.
     if Theme.material-enabled : GlassSurface { tint-alpha: 0.90; radius: 15px; blur-radius: 0px; elevated: false; }
+    if !Theme.material-enabled : Rectangle {
+        x: 8px; y: parent.height - 1px;
+        width: parent.width - 16px; height: 1px;
+        background: Theme.line.with-alpha(0.75);
+    }
     VerticalLayout {
-        padding: 16px;
+        padding-left: 8px; padding-right: 8px;
+        padding-top: 16px; padding-bottom: 16px;
         spacing: 10px;
         HorizontalLayout {
             spacing: 14px;
@@ -66,6 +70,8 @@ component Panel inherits Rectangle {
             if root.button != "" : Action {
                 label: root.button;
                 liquid-material: true; material-blur: false;
+                tab: true;
+                icon-color: self.hovered ? Theme.accent : Theme.muted;
                 icon: @image-url("icons/right.svg");
                 clicked => { root.clicked(); }
             }
@@ -75,6 +81,7 @@ component Panel inherits Rectangle {
 }
 
 export component HomePage inherits Rectangle {
+    in property <bool> friends-enabled;
     in property <HomeData> data;
     in property <[Collection]> collections;
     in property <bool> editable;
@@ -108,6 +115,7 @@ export component HomePage inherits Rectangle {
             alignment: start;
             Hint { text: "Выберите блоки и меняйте их порядок стрелками. Изменения сохраняются автоматически."; }
             for block[i] in root.data.blocks : Rectangle {
+                visible: block.kind != HomeKind.friends || root.friends-enabled;
                 background: Theme.panel;
                 border-radius: 12px;
                 height: 60px;
@@ -180,6 +188,7 @@ export component HomePage inherits Rectangle {
             spacing: Theme.gap;
             alignment: start;
             for block in root.data.visible : VerticalLayout {
+                visible: block != HomeKind.friends || root.friends-enabled;
                 if block == HomeKind.recent && root.data.recent.length > 0 && root.show-hero : Spotlight {
                     private property <int> slide;
                     height: root.height < 450px ? 166px : 212px;
@@ -231,15 +240,23 @@ export component HomePage inherits Rectangle {
                     clicked => { root.library(); }
                     for note in root.data.notes : Rectangle {
                         height: 40px;
-                        border-radius: 8px;
-                        background: hit.has-hover ? Theme.raised : Theme.sidebar;
+                        border-radius: 6px;
+                        background: hit.has-hover ? Theme.raised : Theme.panel;
                         hit := TouchArea { mouse-cursor: pointer; clicked => { root.details(note.app-id); } }
                         HorizontalLayout {
                             padding-left: 12px; padding-right: 4px;
                             cross-axis-alignment: center;
-                            spacing: 12px;
-                            Text { text: note.name; color: Theme.text; font-weight: 600; width: min(210px, root.width * 0.3); overflow: elide; }
+                            spacing: 8px;
+                            NoteCheck {
+                                title: note.name; done: note.done; enabled: root.editable;
+                                toggle => { root.edit(Edit.toggle-note, note.app-id, ""); }
+                            }
+                            Text { text: note.name; color: note.done ? Theme.muted : Theme.text; font-weight: 600; width: min(180px, root.width * 0.24); overflow: elide; }
                             Text { text: note.text; color: Theme.muted; horizontal-stretch: 1; overflow: elide; }
+                            DeleteNote {
+                                enabled: root.editable; title: note.name; game-id: note.app-id; note: note.text;
+                                remove => { root.edit(Edit.delete-note, note.app-id, ""); }
+                            }
                             Action {
                                 square: true; tab: true;
                                 description: "Открыть заметку · " + note.name;

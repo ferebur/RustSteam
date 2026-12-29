@@ -13,6 +13,8 @@ const STEP: u32 = 128;
 pub struct LocalGame {
     pub path: String,
     pub last_played: u64,
+    /// Logical bytes at the last approved scan. Zero for manual shortcuts.
+    pub size_on_disk: u64,
 }
 
 impl LocalGame {
@@ -20,6 +22,7 @@ impl LocalGame {
         let game = Self {
             path,
             last_played: 0,
+            size_on_disk: 0,
         };
         if !game.valid_path() || !Path::new(&game.path).is_file() {
             return Err("Выберите доступный EXE на локальном диске.");
@@ -55,7 +58,7 @@ impl LocalGame {
             last_played: (self.last_played != 0).then_some(self.last_played),
             library: path.parent().map(Path::to_owned).unwrap_or_default(),
             install_dir: String::new(),
-            size_on_disk: 0,
+            size_on_disk: self.size_on_disk,
             last_updated: 0,
             bytes_to_download: 0,
             state_flags: 0,
@@ -130,6 +133,7 @@ mod tests {
         LocalGame {
             path: path.into(),
             last_played: 0,
+            size_on_disk: 0,
         }
     }
 

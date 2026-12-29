@@ -425,6 +425,14 @@ fn card_hover_keeps_clicks_and_neighbours_stable(window: &MinimalSoftwareWindow)
         );
     }
 
+    app.set_card_hover_index(1);
+    let neutral = hover_frame(window, 100., 50.);
+    for (x, id) in [(294usize, 1), (1110, 4)] {
+        let lifted = hover_frame(window, x as f32, 395.);
+        assert_ne!(pixel(&neutral, x, 305), pixel(&lifted, x, 305));
+        click(window, x as f32, 395.);
+        assert_eq!(selected.try_recv().unwrap(), id);
+    }
     app.set_reduced_motion(true);
     let idle = hover_frame(window, 100., 50.);
     let hovered = hover_frame(window, 580., 365.);
@@ -734,6 +742,20 @@ fn library_clicks_keyboard_and_saved_profile() {
     app.set_game_index(0);
     draw(&window);
     exercise_navigation(&app, &window);
+    // Synthetic launch state only. A pending ASTRONEER request cannot be
+    // confirmed by a different game's RunningAppID or a successful URL handoff.
+    app.set_expected_launch(361420);
+    app.set_launch_checks(15);
+    observe_launch(&app, Some(440), false);
+    assert_eq!(app.get_launch_checks(), 15);
+    observe_launch(&app, Some(361420), true);
+    assert_eq!(app.get_expected_launch(), 0);
+    assert_eq!(app.get_launch_checks(), 0);
+    app.set_expected_launch(361420);
+    observe_launch(&app, None, true);
+    assert_eq!(app.get_expected_launch(), 0);
+    assert!(app.get_status_hint().contains("не подтвердил"));
+    app.set_status_hint(Default::default());
     // Switching away and back twice must still recheck a running game.
     let (checks, observed) = channel();
     app.on_check_running(move || checks.send(()).unwrap());
@@ -784,6 +806,11 @@ fn library_clicks_keyboard_and_saved_profile() {
         key(&window, letter.to_string().as_str());
     }
     assert_eq!(app.get_note_text(), "Сохранение № 2");
+    assert!(app.get_note_present());
+    capture(&window, "notes");
+    app.invoke_edit(Edit::ToggleNote, 1, "".into());
+    assert!(app.get_note_done());
+    assert_eq!(app.get_note_text(), "Сохранение № 2");
     assert_eq!(app.get_favorites_count(), 1);
     key(&window, Key::Escape);
     assert!(!app.get_details_open());
@@ -829,6 +856,12 @@ fn library_clicks_keyboard_and_saved_profile() {
     key(&window, Key::Return);
     assert_eq!(receive.try_iter().collect::<Vec<_>>(), [1]);
     assert!(!app.get_palette_open());
+    assert!(!app.get_friends_enabled());
+    assert!(app
+        .invoke_find_commands("chat".into())
+        .iter()
+        .all(|row| row.destination != Destination::Chat));
+    app.set_friends_enabled(true);
     palette("k");
     key(&window, "chat");
     key(&window, Key::Return);
@@ -849,6 +882,13 @@ fn library_clicks_keyboard_and_saved_profile() {
             }
         }),
     );
+    app.set_friends_enabled(false);
+    app.invoke_load_friends("76561197960265743".into(), "a".repeat(32).into());
+    app.invoke_friend_profile("76561197960265742".into());
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert!(!app.get_friends_loading());
+    app.set_friends_enabled(true);
+    app.set_friends_open(true);
     app.invoke_load_friends("bad".into(), "".into());
     assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
     app.invoke_load_friends("76561197960265743".into(), "a".repeat(32).into());
@@ -917,7 +957,8 @@ fn library_clicks_keyboard_and_saved_profile() {
     assert_eq!(app.get_sort_mode(), 1);
     assert_eq!(app.get_game_entries().row_data(0).unwrap().name, "Север");
     draw(&window);
-    click(&window, 85., 396.);
+    // The single + beside the collection heading works without any rows.
+    click(&window, 180., 347.);
     assert!(app.get_collection_editor());
     draw(&window);
     for letter in "Вечер".chars() {
@@ -1177,6 +1218,382 @@ fn library_clicks_keyboard_and_saved_profile() {
     app.hide().unwrap();
     drop(app);
     card_hover_keeps_clicks_and_neighbours_stable(&window);
+    #[cfg(windows)]
+    storage_workflow(&window, &events);
+}
+
+#[cfg(windows)]
+fn theme_workflow(app: &AppWindow, window: &MinimalSoftwareWindow, events: &Receiver<Event>) {
+    app.set_active_section(Section::Settings);
+    window.set_size(PhysicalSize::new(1220, 790));
+    app.invoke_open_theme();
+    while app.get_fonts_busy() {
+        events.recv_timeout(Duration::from_secs(5)).unwrap()();
+    }
+    assert!(app.get_theme_editor());
+    let choices = app.get_theme_families();
+    let first_extra = app.get_basic_fonts().row_count();
+    assert!(choices.row_count() > first_extra);
+    let selected = choices
+        .iter()
+        .position(|face| face == "Cambria")
+        .unwrap_or(first_extra);
+    let family = choices.row_data(selected).unwrap();
+    app.set_draft_font(selected as i32);
+    app.set_draft_accent("#090A0B".into());
+    app.invoke_preview_theme();
+    assert!(!app.get_draft_error().is_empty());
+    app.invoke_save_theme();
+    assert!(app.get_theme_editor());
+    assert_eq!(app.get_custom_accent().alpha(), 0);
+    key(window, Key::Escape);
+    assert!(!app.get_theme_editor());
+    assert_eq!(app.get_current_family(), "Segoe UI");
+    app.invoke_open_theme();
+    assert_eq!(app.get_draft_font(), 0);
+    app.set_draft_font(selected as i32);
+    app.set_draft_accent("#79DDC2".into());
+    app.set_draft_canvas("#0C1A20".into());
+    app.invoke_preview_theme();
+    draw(window);
+    assert!(app.get_draft_error().is_empty());
+    capture(window, "theme-builder");
+    window.set_size(PhysicalSize::new(780, 360));
+    capture(window, "theme-builder-small");
+    app.invoke_save_theme();
+    assert!(!app.get_theme_editor());
+    assert_eq!(app.get_current_family(), family);
+    assert_eq!(
+        app.get_active_accent(),
+        slint::Color::from_rgb_u8(0x79, 0xdd, 0xc2)
+    );
+    assert_eq!(
+        app.get_active_canvas(),
+        slint::Color::from_rgb_u8(0x0c, 0x1a, 0x20)
+    );
+    window.set_size(PhysicalSize::new(1220, 790));
+    capture(window, "theme-applied");
+    app.invoke_transfer_theme(true, Default::default());
+    while app.get_theme_busy() {
+        events.recv_timeout(Duration::from_secs(5)).unwrap()();
+    }
+    let file = app.get_theme_location();
+    let preset =
+        ruststeam::profile::ThemePreset::import(std::path::Path::new(file.as_str())).unwrap();
+    assert_eq!(preset.custom.family, family.as_str());
+    let mut absent = preset.clone();
+    absent.custom.family = "Missing RustSteam QA Family".into();
+    theme::apply(app, absent);
+    assert_eq!(app.get_current_family(), "Segoe UI");
+    assert!(!app.get_font_warning().is_empty());
+    app.invoke_edit(Edit::Reset, 0, Default::default());
+    assert_eq!(app.get_custom_canvas().alpha(), 0);
+    assert!(app.get_custom_family().is_empty());
+    app.invoke_transfer_theme(false, file);
+    while app.get_theme_busy() {
+        events.recv_timeout(Duration::from_secs(5)).unwrap()();
+    }
+    assert_eq!(app.get_current_family(), family);
+    assert_eq!(theme::custom(app), preset.custom);
+}
+
+#[cfg(windows)]
+fn storage_workflow(window: &MinimalSoftwareWindow, events: &Receiver<Event>) {
+    use ruststeam::scan::Drive;
+    use std::fs;
+    let folder = std::env::temp_dir().join(format!("ruststeam-ui-scan-{}", std::process::id()));
+    let root = folder.join("volume");
+    let profile = folder.join("profile.txt");
+    fs::create_dir_all(root.join("Games/Journey")).unwrap();
+    fs::write(root.join("Games/Journey/Journey.exe"), b"fixture").unwrap();
+    fs::write(root.join("Games/Journey/Journey.pck"), b"assets").unwrap();
+    let shared = SharedLibrary::default();
+    let app = AppWindow::new().unwrap();
+    let writer = personal::wire(&app, &shared, profile.clone()).unwrap();
+    app.on_game_clicked(|_| panic!("storage must never launch a game"));
+    app.global::<Art>().on_lookup(|id| {
+        if id != 1 {
+            return Default::default();
+        }
+        let mut pixels = SharedPixelBuffer::<Rgb8Pixel>::new(12, 16);
+        pixels.make_mut_slice().fill(Rgb8Pixel::new(18, 142, 255));
+        slint::Image::from_rgb8(pixels)
+    });
+    app.set_editable(true);
+    app.set_settings_busy(false);
+    app.set_active_section(Section::Storage);
+    {
+        let mut data = lock_games(&shared);
+        data.editable = true;
+        data.profile_file = Some(profile.clone());
+        data.drives = vec![
+            Drive {
+                root: root.clone(),
+                local: true,
+            },
+            Drive {
+                root: folder.join("empty"),
+                local: true,
+            },
+            Drive {
+                root: folder.join("network"),
+                local: false,
+            },
+        ];
+        for (i, name) in ["Орбита", "Север", "Порт", "Большая долина", "Маяк"]
+            .iter()
+            .enumerate()
+        {
+            data.games.push(InstalledGame {
+                app_id: i as u32 + 1,
+                name: name.to_string(),
+                install_dir: name.to_string(),
+                size_on_disk: (5 - i as u64) * 1_073_741_824,
+                last_played: None,
+                library: root.join("Steam"),
+                bytes_to_download: 0,
+                state_flags: 4,
+                last_updated: 0,
+            });
+        }
+        storage::populate(&app, &data);
+    }
+    app.show().unwrap();
+    window.set_size(PhysicalSize::new(1220, 790));
+    window.dispatch_event(WindowEvent::WindowActiveChanged(true));
+    let (details, received) = channel();
+    app.on_details(move |id| details.send(id).unwrap());
+    let volumes = app.get_storage_groups();
+    assert_eq!(volumes.row_count(), 4);
+    // Show a representative drive label in screenshots. Restore the temporary
+    // folder before sending any scan request to the worker.
+    let preview_volume = || {
+        let mut volume = volumes.row_data(0).unwrap();
+        volume.path = r"C:\".into();
+        app.set_storage_groups(slint::ModelRc::new(slint::VecModel::from(vec![volume])));
+    };
+    preview_volume();
+    let base = hover_frame(window, 100., 50.);
+    capture_hover(&base, "storage");
+    assert!(!app.get_scanning());
+    let green = [0x61, 0xd6, 0xac];
+    let ys = (70..245)
+        .filter(|&y| pixel(&base, 315, y) == green && pixel(&base, 480, y) == green)
+        .collect::<Vec<_>>();
+    assert!(ys.len() >= 12, "missing first segment");
+    let y = ys[ys.len() / 2];
+    let hover = hover_frame(window, 315., y as f32);
+    assert_ne!(pixel(&base, 320, y - 9), pixel(&hover, 320, y - 9));
+    assert_eq!(pixel(&base, 700, y), pixel(&hover, 700, y));
+    let button = PointerEventButton::Left;
+    for x in [270., 1160.] {
+        let position = LogicalPosition::new(x, y as f32);
+        let before = hover_frame(window, x, y as f32);
+        window.dispatch_event(WindowEvent::PointerPressed { position, button });
+        draw(window);
+        std::thread::sleep(Duration::from_millis(390));
+        draw(window);
+        std::thread::sleep(Duration::from_millis(170));
+        let tip = draw(window);
+        capture_hover(
+            &tip,
+            if x < 500. {
+                "storage-left"
+            } else {
+                "storage-right"
+            },
+        );
+        let changed = (y + 24..y + 98)
+            .flat_map(|row| (240..1190).map(move |col| (row, col)))
+            .filter(|&(row, col)| pixel(&before, col, row) != pixel(&tip, col, row))
+            .count();
+        assert!(changed > 5000, "missing long-press preview: {changed}");
+        if x < 500. {
+            assert_eq!(
+                pixel(&tip, 266, y + 52),
+                [18, 142, 255],
+                "preview must display cover art"
+            );
+        }
+        window.dispatch_event(WindowEvent::PointerReleased { position, button });
+        draw(window);
+        assert!(received.try_recv().is_err(), "a hold also opened details");
+        let after = hover_frame(window, x, y as f32);
+        assert_eq!(
+            pixel(&after, x as usize, y + 43),
+            pixel(&before, x as usize, y + 43)
+        );
+    }
+    // Moving away from the pressed segment must cancel the preview even
+    // when the original button is released over another part of the window.
+    let position = LogicalPosition::new(315., y as f32);
+    window.dispatch_event(WindowEvent::PointerPressed { position, button });
+    let away = LogicalPosition::new(320., 45.);
+    window.dispatch_event(WindowEvent::PointerMoved { position: away });
+    draw(window);
+    std::thread::sleep(Duration::from_millis(395));
+    draw(window);
+    let cancelled = hover_frame(window, away.x, away.y);
+    assert_eq!(pixel(&base, 266, y + 52), pixel(&cancelled, 266, y + 52));
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position: away,
+        button,
+    });
+    assert!(received.try_recv().is_err());
+    click(window, 315., y as f32);
+    assert_eq!(received.try_recv().unwrap(), 1);
+    click(window, 1160., y as f32);
+    assert_eq!(received.try_recv().unwrap(), 5);
+    // No whole pixel in the original proportional chart belonged to these
+    // neighbouring titles. The last title has an unknown size.
+    {
+        let mut data = lock_games(&shared);
+        for (game, bytes) in data.games.iter_mut().zip([1 << 40, 1024, 2, 1, 0]) {
+            game.size_on_disk = bytes;
+        }
+        storage::populate(&app, &data);
+    }
+    let colors = [
+        green,
+        [0x77, 0xaf, 0xff],
+        [0xcc, 0x99, 0xff],
+        [0xe6, 0xb3, 0x6f],
+        [0xf1, 0x8f, 0xa7],
+    ];
+    for width in [1220, 780, 1440] {
+        window.set_size(PhysicalSize::new(width, 790));
+        let frame = hover_frame(window, 100., 50.);
+        // The narrow reference ruler can span the entire width. Take
+        // the middle of the colored rows to hit the actual controls.
+        let bands: Vec<_> = (70..245)
+            .filter(|&row| {
+                (0..width as usize)
+                    .filter(|&x| pixel(&frame, x, row) == green)
+                    .count()
+                    > width as usize / 3
+            })
+            .collect();
+        assert!(!bands.is_empty());
+        let row = bands[bands.len() / 2];
+        let mut centers = Vec::new();
+        for (rank, color) in colors.iter().enumerate() {
+            let xs: Vec<_> = (0..width as usize)
+                .filter(|&x| pixel(&frame, x, row) == *color)
+                .collect();
+            assert!(!xs.is_empty(), "unreachable rank {rank}, width {width}");
+            let left = xs[0];
+            let right = *xs.last().unwrap();
+            assert!(right - left >= 12, "tiny segment {rank} at {width}");
+            let x = ((left + right) / 2) as f32;
+            centers.push(x);
+            let hovered = hover_frame(window, x, row as f32);
+            assert_ne!(pixel(&frame, left, row), pixel(&hovered, left, row));
+            click(window, x, row as f32);
+            assert_eq!(received.try_recv().unwrap(), rank as i32 + 1);
+            assert!(received.try_recv().is_err());
+        }
+        key(window, Key::Home);
+        for id in 1..=5 {
+            if id > 1 {
+                key(window, Key::RightArrow);
+            }
+            key(window, Key::Return);
+            assert_eq!(received.try_recv().unwrap(), id);
+        }
+        key(window, Key::LeftArrow);
+        key(window, " ");
+        assert_eq!(received.try_recv().unwrap(), 4);
+        let from = LogicalPosition::new(centers[2], row as f32);
+        let to = LogicalPosition::new(centers[3], row as f32);
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position: from,
+            button,
+        });
+        window.dispatch_event(WindowEvent::PointerMoved { position: to });
+        window.dispatch_event(WindowEvent::PointerReleased {
+            position: to,
+            button,
+        });
+        draw(window);
+        assert!(received.try_recv().is_err(), "drag selected a neighbour");
+    }
+    window.set_size(PhysicalSize::new(1220, 790));
+    draw(window);
+    let wait = || {
+        while app.get_scanning() || app.get_adding_found() {
+            events.recv_timeout(Duration::from_secs(5)).unwrap()();
+        }
+    };
+    app.set_storage_groups(volumes.clone());
+    draw(window);
+    click(window, 1110., 110.);
+    assert!(app.get_scanning());
+    draw(window);
+    click(window, 1110., 110.);
+    assert!(app.get_stopping_scan());
+    wait();
+    assert_eq!(app.get_found_games().row_count(), 0);
+    assert!(app.get_scan_message().contains("отменён"));
+    app.invoke_start_scan();
+    select_section(&app, Section::Settings);
+    assert!(app.get_stopping_scan());
+    wait();
+    assert_eq!(app.get_found_games().row_count(), 0);
+    select_section(&app, Section::Storage);
+    draw(window);
+    click(window, 1110., 110.);
+    assert!(app.get_scanning());
+    wait();
+    assert_eq!(app.get_found_games().row_count(), 1);
+    assert!(lock_games(&shared).profile.local_games.is_empty());
+    assert_eq!(app.get_found_games().row_data(0).unwrap().evidence, "Godot");
+    let found = app.get_found_games();
+    let mut example = found.row_data(0).unwrap();
+    assert!(PathBuf::from(example.path.as_str()).starts_with(&root));
+    example.path = r"C:\Games\Journey\Journey.exe".into();
+    preview_volume();
+    app.set_found_games(slint::ModelRc::new(slint::VecModel::from(vec![example])));
+    capture(window, "storage-review");
+    window.set_size(PhysicalSize::new(780, 360));
+    capture(window, "storage-review-compact");
+    window.set_size(PhysicalSize::new(1220, 790));
+    app.set_found_games(found);
+    app.set_storage_groups(volumes.clone());
+    app.invoke_accept_found(-1);
+    assert!(!app.get_adding_found());
+    draw(window);
+    click(window, 1140., 366.);
+    assert!(app.get_adding_found());
+    app.invoke_accept_found(0);
+    wait();
+    assert_eq!(
+        app.get_found_games().row_count(),
+        0,
+        "{}",
+        app.get_scan_message()
+    );
+    assert_eq!(lock_games(&shared).profile.local_games.len(), 1);
+    app.invoke_start_scan();
+    wait();
+    assert_eq!(app.get_found_games().row_count(), 0);
+    app.invoke_dismiss_scan();
+    app.set_storage_index(1);
+    storage::populate(&app, &lock_games(&shared));
+    assert_eq!(app.get_storage_index(), 1);
+    assert_eq!(storage::selected(&app).unwrap().items.row_count(), 0);
+    window.set_size(PhysicalSize::new(780, 360));
+    capture(window, "storage-small");
+    app.set_storage_index(2);
+    app.invoke_start_scan();
+    assert!(!app.get_scanning());
+    theme_workflow(&app, window, events);
+    app.hide().unwrap();
+    writer.finish();
+    let saved = Profile::load(&profile).unwrap();
+    assert_eq!(saved.custom, theme::custom(&app));
+    assert_eq!(saved.local_games.len(), 1);
+    assert_eq!(saved.local_games.values().next().unwrap().size_on_disk, 13);
+    fs::remove_dir_all(&folder).unwrap();
 }
 
 fn capture(window: &MinimalSoftwareWindow, name: &str) {
@@ -1267,6 +1684,9 @@ fn exercise_home(app: &AppWindow, window: &MinimalSoftwareWindow, shared: &Share
     assert_eq!(home.recent.row_count(), 3);
     assert_eq!(home.recent.row_data(0).unwrap().app_id, 3);
     assert_eq!(home.notes.row_data(0).unwrap().text, "Сохранение № 2");
+    assert!(home.notes.row_data(0).unwrap().done);
+    app.invoke_edit(Edit::ToggleNote, 1, "".into());
+    assert!(!app.get_home_data().notes.row_data(0).unwrap().done);
     assert!(home.downloads.contains("2.0 GB"));
     let render = |name: &str| {
         draw(window);
@@ -1284,6 +1704,7 @@ fn exercise_home(app: &AppWindow, window: &MinimalSoftwareWindow, shared: &Share
             .unwrap();
         }
     };
+    app.set_friends_enabled(true);
     render("home");
     let (send, receive) = channel();
     app.on_game_clicked(move |id| send.send(id).unwrap());
@@ -1301,6 +1722,10 @@ fn exercise_home(app: &AppWindow, window: &MinimalSoftwareWindow, shared: &Share
     click(window, 560., 568.);
     assert!(app.get_details_open());
     assert_eq!(app.get_selected_game().app_id, 1);
+    app.invoke_edit(Edit::DeleteNote, 1, "".into());
+    assert!(app.get_note_text().is_empty());
+    assert!(!app.get_note_present());
+    assert_eq!(app.get_home_data().notes.row_count(), 0);
     app.invoke_edit(Edit::Note, 1, "Продолжить игру".into());
     key(window, Key::Escape);
     assert_eq!(
@@ -1402,7 +1827,7 @@ fn preview_local(
             .unwrap()
             .as_secs();
         app.set_steam_root_text(path_text(catalog.root.as_deref()));
-        storage::populate(app, &catalog.games);
+        storage::populate(app, &catalog);
         personal::reset_art(app, &catalog);
     }
     app.set_status_hint(Default::default());

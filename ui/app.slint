@@ -3,13 +3,14 @@ export { FriendRow }
 import { LineEdit, ListView, ScrollView } from "std-widgets.slint";
 import { Action, EmptyState, GlassRim, GlassSurface, Hint, Theme, NavItem, Toggle } from "controls.slint";
 import { Cover, Art, GameEntry, GameStatus } from "games.slint";
+import { ThemeEditor } from "theme-editor.slint";
 import { LibraryPage, Scope, Filter } from "library.slint";
 import { Appearance, Collection, CollectionDialog, GameDetails, Edit, FileTarget } from "personal.slint";
 export { FileTarget }
-import { StoragePage, StorageGroup, StorageItem } from "storage.slint";
+import { StoragePage, StorageGroup, StorageItem, FoundGame } from "storage.slint";
 import { HomePage, HomeBlock, HomeKind, HomeNote, HomeData } from "home.slint";
 
-export { Art, GameEntry, GameStatus, Scope, Filter, Collection, Edit, StorageGroup, StorageItem }
+export { Art, GameEntry, GameStatus, Scope, Filter, Collection, Edit, StorageGroup, StorageItem, FoundGame }
 export { HomeBlock, HomeKind, HomeNote, HomeData }
 export enum Destination { library, home, favorites, downloads, storage, hidden, chat, settings, collection-page, launch }
 export struct CommandRow { destination: Destination, title: string, app-id: int }
@@ -136,7 +137,8 @@ component PathEditor inherits Rectangle {
 }
 
 export component AppWindow inherits Window {
-    title: root.brand-name == "" ? "RustSteam" : root.brand-name + " · RustSteam";
+    in property <bool> qa-profile;
+    title: (root.brand-name == "" ? "RustSteam" : root.brand-name + " · RustSteam") + (root.qa-profile ? " · QA" : "");
     min-width: 780px;
     min-height: 360px;
     preferred-width: 1220px;
@@ -180,6 +182,7 @@ export component AppWindow inherits Window {
     pure callback visible-streak([GameEntry], int, int) -> bool;
     in property <bool> steam-game-running;
     in-out property <int> launch-checks;
+    in-out property <int> expected-launch;
     in-out property <bool> checking-status;
     callback check-running;
     private property <bool> watching-game: root.window-focused && !root.minimized
@@ -225,6 +228,18 @@ export component AppWindow inherits Window {
     in property <string> library-hint: "Проверяем библиотеки…";
     in property <[StorageGroup]> storage-groups;
     in property <string> storage-total;
+    in-out property <int> storage-index;
+    in property <[FoundGame]> found-games;
+    in property <string> scan-message;
+    in property <bool> loading-drives;
+    in property <bool> scanning;
+    in property <bool> stopping-scan;
+    in property <bool> adding-found;
+    callback load-drives();
+    callback start-scan();
+    callback dismiss-scan();
+    callback accept-found(int);
+    callback found-saved(int, string);
     in-out property <string> status-hint;
     in-out property <int> font-index <=> Theme.font-index;
     in-out property <int> background-index <=> Theme.background-index;
@@ -238,6 +253,34 @@ export component AppWindow inherits Window {
     in property <bool> theme-busy;
     in property <string> theme-message;
     in property <string> theme-location;
+    in-out property <string> custom-family <=> Theme.custom-family;
+    in-out property <color> custom-accent <=> Theme.custom-accent;
+    in-out property <color> custom-canvas <=> Theme.custom-canvas;
+    in-out property <bool> family-available <=> Theme.family-available;
+    out property <color> active-canvas: Theme.canvas;
+    out property <color> active-accent: Theme.accent;
+    out property <string> current-family: Theme.family;
+    out property <[string]> basic-fonts: Theme.families;
+    in property <bool> fonts-busy;
+    in property <string> font-warning;
+    in property <[string]> theme-families;
+    in-out property <bool> theme-editor;
+    in-out property <int> draft-font;
+    in-out property <string> draft-accent;
+    in-out property <string> draft-canvas;
+    in property <string> draft-error;
+    in property <color> sample-accent;
+    in property <color> sample-canvas;
+    callback open-theme();
+    callback save-theme();
+    callback preview-theme();
+    public function use-colors(ink: color, paper: color) {
+        if ink == Theme.swatch(0) { Theme.accent-index = 0; }
+        if paper == #101116 { Theme.palette-index = 0; }
+        Theme.custom-accent = ink == Theme.swatch(Theme.accent-index) ? transparent : ink;
+        Theme.custom-canvas = paper == Theme.base-canvas ? transparent : paper;
+    }
+    changed theme-editor => { shortcuts.focus(); }
     in property <bool> art-busy;
     in property <bool> file-busy;
     callback browse-file(FileTarget);
@@ -253,6 +296,8 @@ export component AppWindow inherits Window {
     in property <string> settings-hint;
     in-out property <bool> details-open;
     in-out property <string> note-text;
+    in property <bool> note-done;
+    in property <bool> note-present;
     in property <GameEntry> selected-game;
     in-out property <bool> collection-editor;
     in-out property <string> collection-error;
@@ -276,6 +321,11 @@ export component AppWindow inherits Window {
     in property <image> brand-image;
     in property <string> brand-name;
     in property <string> brand-icon;
+    in-out property <bool> friends-enabled: false;
+    callback friends-requested(bool);
+    changed friends-enabled => {
+        if !root.friends-enabled { root.friends-open = false; root.forget-friends(); }
+    }
     in-out property <bool> friends-open;
     in-out property <[FriendRow]> friend-rows;
     in-out property <bool> friends-loading;
@@ -415,7 +465,7 @@ export component AppWindow inherits Window {
         if !root.palette-open { return; }
         root.close-palette();
         if row.destination == Destination.launch { root.game-clicked(row.app-id); }
-        else if row.destination == Destination.chat { root.friends-open = true; }
+        else if row.destination == Destination.chat { root.friends-open = root.friends-enabled; }
         else if row.destination == Destination.home { root.nav-clicked(Section.home); }
         else if row.destination == Destination.library { root.browse(Scope.all, ""); }
         else if row.destination == Destination.favorites { root.browse(Scope.favorites, ""); }
@@ -428,6 +478,10 @@ export component AppWindow inherits Window {
 
     shortcuts := FocusScope {
         capture-key-pressed(ev) => {
+            if root.theme-editor {
+                if ev.text == Key.Escape { root.theme-editor = false; return accept; }
+                return reject;
+            }
             if ev.modifiers.control && !ev.modifiers.alt && !ev.modifiers.shift
                 && (ev.text == "k" || ev.text == "K" || ev.text == "л" || ev.text == "Л") {
                 if !ev.repeat { root.toggle-palette(); }
@@ -607,11 +661,6 @@ export component AppWindow inherits Window {
                                 clicked => { root.collection-dialog(Edit.create); }
                             }
                         }
-                        if root.collections.length == 0 : NavItem {
-                            label: "Создать";
-                            icon: @image-url("icons/folder.svg");
-                            clicked => { if root.editable { root.collection-dialog(Edit.create); } }
-                        }
                         for collection in root.collections : NavItem {
                             label: collection.name;
                             count: collection.count;
@@ -629,7 +678,7 @@ export component AppWindow inherits Window {
                         if root.editable && !root.file-busy { root.browse-file(FileTarget.executable); }
                     }
                 }
-                NavItem {
+                if root.friends-enabled : NavItem {
                     label: "Друзья";
                     icon: @image-url("icons/friends.svg");
                     active: root.friends-open;
@@ -782,6 +831,7 @@ export component AppWindow inherits Window {
                 if root.editable : Action { label: "Повторить"; clicked => { root.retry-save(); } }
             }
             if root.home : HomePage {
+                friends-enabled: root.friends-enabled;
                 data: root.home-data;
                 show-hero: root.show-hero;
                 collections: root.collections;
@@ -793,7 +843,7 @@ export component AppWindow inherits Window {
                 edit(action, index, value) => { root.edit(action, index, value); }
                 library => { root.browse(Scope.all, ""); }
                 downloads => { root.nav-clicked(Section.downloads); }
-                chat => { root.friends-open = true; }
+                chat => { root.friends-open = root.friends-enabled; }
                 collection(name) => { root.browse(Scope.collection, name); }
                 create => { root.collection-dialog(Edit.create-pinned); }
                 launch(id) => { root.game-clicked(id); }
@@ -836,6 +886,16 @@ export component AppWindow inherits Window {
             if root.active-section == Section.storage : StoragePage {
                 groups: root.storage-groups;
                 total: root.storage-total;
+                choice <=> root.storage-index;
+                found: root.found-games;
+                message: root.scan-message;
+                pending: root.loading-drives;
+                scanning: root.scanning;
+                stopping: root.stopping-scan;
+                editable: root.editable && !root.adding-found;
+                start => { root.start-scan(); }
+                dismiss => { root.dismiss-scan(); }
+                accept-game(index) => { root.accept-found(index); }
                 details(id) => { root.details(id); }
             }
             if root.downloads : VerticalLayout {
@@ -883,6 +943,8 @@ export component AppWindow inherits Window {
                         hover-chosen(index) => { root.card-hover-requested(index); }
                         message: root.theme-message;
                         theme-location: root.theme-location;
+                        font-warning: root.font-warning;
+                        open-editor => { root.open-theme(); }
                         transfer(exporting) => {
                             if exporting { root.transfer-theme(true, ""); }
                             else { root.browse-file(FileTarget.theme); }
@@ -984,6 +1046,18 @@ export component AppWindow inherits Window {
                             padding: 20px; spacing: 8px;
                             Text { text: "Экспериментальные функции"; color: Theme.text; font-size: 17px; font-weight: 600; }
                             Toggle {
+                                label: "Друзья Steam";
+                                checked: root.friends-enabled;
+                                enabled: !root.settings-busy;
+                                toggled => {
+                                    if !root.settings-busy {
+                                        root.friends-enabled = !root.friends-enabled;
+                                        root.friends-requested(root.friends-enabled);
+                                    }
+                                }
+                            }
+                            Hint { text: "Список загружается только по запросу через официальный Steam Web API."; }
+                            Toggle {
                                 label: "Жидкое стекло (Liquid Glass)";
                                 checked: Theme.liquid-glass;
                                 enabled: !root.settings-busy;
@@ -1031,6 +1105,8 @@ export component AppWindow inherits Window {
                 collections: root.collections;
                 editable: root.editable;
                 note <=> root.note-text;
+                note-done: root.note-done;
+                note-present: root.note-present;
                 custom-title <=> root.custom-title;
                 custom-cover <=> root.custom-cover;
                 custom-banner <=> root.custom-banner;
@@ -1069,9 +1145,23 @@ export component AppWindow inherits Window {
                 }
             }
         }
-        if root.status-hint != "" : Rectangle {
-            width: min(500px, parent.width - 40px);
-            height: 48px;
+        if root.theme-editor : ThemeEditor {
+            x: 0px; y: 0px; width: root.width; height: root.height;
+            families: root.theme-families;
+            busy: root.fonts-busy;
+            error-text: root.draft-error;
+            sample-accent: root.sample-accent;
+            sample-canvas: root.sample-canvas;
+            accent-code <=> root.draft-accent;
+            canvas-code <=> root.draft-canvas;
+            font-choice <=> root.draft-font;
+            edited => { root.preview-theme(); }
+            close => { root.theme-editor = false; }
+            apply => { root.save-theme(); }
+        }
+        if root.status-hint != "" && !root.theme-editor : Rectangle {
+            width: min(530px, parent.width - 40px);
+            height: max(48px, notification.preferred-height + 20px);
             y: parent.height - self.height - 18px;
             background: Theme.material-enabled ? transparent : Theme.raised;
             border-radius: 12px;
@@ -1081,12 +1171,12 @@ export component AppWindow inherits Window {
             HorizontalLayout {
                 padding-left: 14px; padding-right: 6px;
                 cross-axis-alignment: center;
-                Hint { horizontal-stretch: 1; text: root.status-hint; color: Theme.text; }
+                notification := Hint { horizontal-stretch: 1; text: root.status-hint; color: Theme.text; }
                 Action { square: true; tab: true; description: "Закрыть"; icon: @image-url("icons/close.svg"); clicked => { root.status-hint = ""; } }
             }
         }
 
-        if root.friends_open : Rectangle {
+        if root.friends-enabled && root.friends-open : Rectangle {
             background: #07081177;
             TouchArea {
                 clicked => { root.friends_open = false; }
@@ -1143,7 +1233,7 @@ export component AppWindow inherits Window {
                         clicked => { root.friends_open = false; }
                     }
                 }
-                if root.friends-open : FriendsPane {
+                if root.friends-enabled && root.friends-open : FriendsPane {
                     y: toolbar.height;
                     height: parent.height - self.y;
                     width: parent.width;
@@ -1177,7 +1267,7 @@ export component AppWindow inherits Window {
                 command-input := TextInput {
                     accessible-label: "Поиск игр и разделов";
                     x: 20px; y: 0px; width: parent.width - 40px; height: 52px;
-                    color: Theme.text; single-line: true; vertical-alignment: center;
+                    color: Theme.text; vertical-alignment: center;
                     edited => { root.cursor = 0; root.commands = root.find-commands(self.text); }
                 }
                 if root.commands.length == 0 : Text {

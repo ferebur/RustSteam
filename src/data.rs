@@ -3,7 +3,30 @@ use crate::profile::Profile;
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// A QA binary must never read or write the installed client's profile or
+/// WebView data. Do not override process-wide AppData inherited by children.
+fn client_folder(variable: &str) -> Option<PathBuf> {
+    if cfg!(feature = "qa-profile") {
+        let exe = std::env::current_exe().ok()?;
+        return Some(exe.parent()?.join("RustSteamData"));
+    }
+    std::env::var_os(variable)
+        .filter(|value| !value.is_empty())
+        .map(|base| PathBuf::from(base).join("RustSteam"))
+}
+
+pub fn profile_folder() -> Option<PathBuf> {
+    client_folder("APPDATA")
+}
+
+pub fn chat_folder() -> Option<PathBuf> {
+    Some(client_folder("LOCALAPPDATA")?.join("SteamChat"))
+}
+
 pub fn private_alternative() -> Option<PathBuf> {
+    if cfg!(feature = "qa-profile") {
+        return Some(profile_folder()?.join("Recovery"));
+    }
     let home = PathBuf::from(std::env::var_os("USERPROFILE")?);
     if !home.is_absolute() {
         return None;
@@ -20,6 +43,9 @@ pub fn private_alternative() -> Option<PathBuf> {
 // recovery profile. Respect custom APPDATA roots and older portable copies.
 pub fn profile_alternative(primary: &Path) -> Option<PathBuf> {
     let roaming = primary.parent()?.parent()?;
+    if cfg!(feature = "qa-profile") && primary.parent() == profile_folder().as_deref() {
+        return private_alternative();
+    }
     if roaming.ends_with("AppData/Roaming") {
         return Some(roaming.with_file_name("LocalLow").join("RustSteam"));
     }
@@ -72,6 +98,31 @@ pub fn save_profile(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "qa-profile")]
+    #[test]
+    fn isolated_client_files_stay_beside_the_qa_executable() {
+        let dir = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("RustSteamData");
+        assert_eq!(profile_folder().unwrap(), dir);
+        assert_eq!(chat_folder().unwrap(), dir.join("SteamChat"));
+        assert_eq!(
+            crate::settings::Settings::default_path().unwrap(),
+            dir.join("settings.ini")
+        );
+        assert_eq!(
+            crate::log::default_log_path().unwrap(),
+            dir.join("ruststeam.log")
+        );
+        assert_eq!(
+            profile_alternative(&dir.join("profile.txt")).unwrap(),
+            dir.join("Recovery")
+        );
+        assert_eq!(private_alternative().unwrap(), dir.join("Recovery"));
+    }
 
     #[test]
     fn standard_roaming_profile_uses_shared_recovery_across_executables() {

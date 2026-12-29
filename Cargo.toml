@@ -6,6 +6,11 @@ license = "MIT"
 description = "Lightweight gaming client for Windows"
 build = "build.rs"
 
+[features]
+# Opt-in QA builds keep all client data beside the EXE. Shipping builds
+# retain the original AppData paths and do not enable the Slint MCP server.
+qa-profile = []
+
 [dependencies]
 # Decode and downsize cached Steam artwork off the UI thread, using Slint's image codecs.
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png"] }

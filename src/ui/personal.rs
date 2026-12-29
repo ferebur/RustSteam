@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use ruststeam::home::Block;
 use ruststeam::local::LocalGame;
-use ruststeam::profile::{AppearanceChange, Design, Profile, Style, ThemePreset};
+use ruststeam::profile::{AppearanceChange, Design, Profile, Style};
 use ruststeam::steam::manifest::InstalledGame;
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
@@ -23,6 +23,7 @@ enum WriteRequest {
     AddLocal(String),
     SetDirect(u32, String),
     Launch(u32),
+    AddFound(usize, ruststeam::scan::Candidate),
     Check(AppearanceChange, Vec<(&'static str, String)>),
     Finish,
 }
@@ -59,7 +60,8 @@ fn launch_game(
     let target = lock_games(shared).launch_target(id)?.cloned();
     let Some(local) = target else {
         ruststeam::steam::launch::launch(id).map_err(|e| e.to_string())?;
-        let _ = ui.upgrade_in_event_loop(|app| {
+        let _ = ui.upgrade_in_event_loop(move |app| {
+            app.set_expected_launch(id as i32);
             app.set_launch_checks(15);
             app.set_status_hint("Запрос на запуск передан Windows.".into());
         });
@@ -114,13 +116,34 @@ pub(super) fn visible_streak(games: ModelRc<GameEntry>, first: i32, end: i32) ->
     (first..end).any(|index| games.row_data(index).is_some_and(|game| game.streak > 0))
 }
 
+fn import_found(
+    shared: &SharedLibrary,
+    game: ruststeam::scan::Candidate,
+) -> Result<(), &'static str> {
+    let path = game
+        .verified_path()
+        .map_err(|_| "Файл изменён или недоступен. Повторите поиск.")?;
+    let mut local = LocalGame::from_file(path)?;
+    local.size_on_disk = game.bytes;
+    let mut catalog = lock_games(shared);
+    if !catalog.editable {
+        return Err("Профиль доступен только для чтения.");
+    }
+    let id = catalog.insert_local(local)?;
+    if !game.title.is_empty() && catalog.game(id).is_some_and(|g| g.name != game.title) {
+        catalog.profile.designs.entry(id).or_default().title = game.title;
+        catalog.apply_titles();
+    }
+    Ok(())
+}
+
 pub(super) fn wire(
     app: &AppWindow,
     library: &SharedLibrary,
     path: std::path::PathBuf,
 ) -> Result<Writer, slint::PlatformError> {
     app.on_visible_streak(visible_streak);
-    wire_theme(app, library, path.clone());
+    super::theme::wire(app, library, path.clone());
     let (send, receive) = mpsc::channel::<WriteRequest>();
     let source = library.clone();
     let weak = app.as_weak();
@@ -153,12 +176,22 @@ pub(super) fn wire(
                         let result = LocalGame::from_file(path)
                             .and_then(|game| lock_games(&source).insert_local(game));
                         dirty |= result.is_ok();
+                        let data = source.clone();
                         let _ = weak.upgrade_in_event_loop(move |app| match result {
                             Ok(id) => {
                                 app.set_library_hint(Default::default());
+                                super::storage::populate(&app, &lock_games(&data));
                                 app.invoke_show_added_game(id as i32);
                             }
                             Err(error) => app.set_status_hint(error.into()),
+                        });
+                        continue;
+                    }
+                    Some(WriteRequest::AddFound(index, game)) => {
+                        let result = import_found(&source, game);
+                        dirty |= result.is_ok();
+                        let _ = weak.upgrade_in_event_loop(move |app| {
+                            app.invoke_found_saved(index as i32, result.err().unwrap_or_default().into());
                         });
                         continue;
                     }
@@ -262,6 +295,11 @@ pub(super) fn wire(
 
     let weak = app.as_weak();
     let queue = send.clone();
+    super::scanning::wire(app, library, move |index, game| {
+        queue.send(WriteRequest::AddFound(index, game)).is_ok()
+    });
+
+    let queue = send.clone();
     app.on_add_local(move |path| {
         let Some(app) = weak.upgrade() else { return };
         if app.get_editable()
@@ -342,6 +380,8 @@ pub(super) fn wire(
         app.set_selected_game(entry(&catalog, game));
         show_direct(&app, &catalog, game.app_id);
         show_design(&app, &catalog.profile, game.app_id);
+        app.set_note_done(catalog.profile.completed_notes.contains(&game.app_id));
+        app.set_note_present(catalog.profile.notes.contains_key(&game.app_id));
         app.set_note_text(
             catalog
                 .profile
@@ -462,6 +502,23 @@ pub(super) fn wire(
                 app.set_collection_name(Default::default());
                 app.set_scope(Scope::All);
             }
+            Edit::ToggleNote | Edit::DeleteNote => {
+                if !profile.notes.contains_key(&id) {
+                    return;
+                }
+                if action == Edit::ToggleNote {
+                    profile.toggle_note(id);
+                } else {
+                    profile.set_note(id, "");
+                }
+                if app.get_details_open() && app.get_selected_game().app_id as u32 == id {
+                    app.set_note_done(profile.completed_notes.contains(&id));
+                    app.set_note_present(profile.notes.contains_key(&id));
+                    if action == Edit::DeleteNote {
+                        app.set_note_text(Default::default());
+                    }
+                }
+            }
             Edit::Note => {
                 if profile
                     .notes
@@ -473,6 +530,8 @@ pub(super) fn wire(
                     return;
                 }
                 profile.set_note(id, value.as_str());
+                app.set_note_present(profile.notes.contains_key(&id));
+                app.set_note_done(profile.completed_notes.contains(&id));
             }
             Edit::ToggleBlock => profile.home.toggle(id as usize),
             Edit::ToggleStart => profile.home.open_on_start = !profile.home.open_on_start,
@@ -495,6 +554,7 @@ pub(super) fn wire(
                     spacing: app.get_spacing_index() as u8,
                     density: app.get_density_index() as u8,
                 };
+                profile.custom = super::theme::custom(&app);
                 profile.accent = app.get_accent_index() as u8;
                 profile.theme = app.get_palette_index() as u8;
                 profile.layout = app.get_layout_mode() as u8;
@@ -510,6 +570,7 @@ pub(super) fn wire(
                 profile.brand.clear();
                 profile.brand_icon.clear();
                 profile.style = Style::default();
+                profile.custom = Default::default();
                 profile.accent = 0;
                 profile.theme = 0;
                 profile.layout = 0;
@@ -604,7 +665,7 @@ fn show_appearance(app: &AppWindow, catalog: &mut Catalog, action: Edit) {
     match action {
         Edit::Design => {
             catalog.apply_titles();
-            super::storage::populate(app, &catalog.games);
+            super::storage::populate(app, catalog);
             show_design(app, &catalog.profile, app.get_selected_game().app_id as u32);
             render(app, catalog);
         }
@@ -652,111 +713,25 @@ pub(super) fn initialize(app: &AppWindow, catalog: &mut Catalog, profile: Profil
 pub(super) fn apply(app: &AppWindow, profile: &Profile) {
     show_wallpaper(app, profile);
     show_brand(app, profile);
-    apply_theme(app, profile.preset());
+    super::theme::apply(app, profile.preset());
     app.set_layout_mode(profile.layout.into());
     app.set_sort_mode(profile.sort.into());
     app.set_show_hero(profile.show_hero);
     app.set_show_art(profile.show_art);
 }
 
-fn apply_theme(app: &AppWindow, preset: ThemePreset) {
-    app.set_accent_index(preset.accent.into());
-    app.set_palette_index(preset.palette.into());
-    app.set_font_index(preset.style.font.into());
-    app.set_background_index(preset.style.background.into());
-    app.set_spacing_index(preset.style.spacing.into());
-    app.set_density_index(preset.style.density.into());
-}
-
-fn wire_theme(app: &AppWindow, library: &SharedLibrary, path: std::path::PathBuf) {
-    let weak = app.as_weak();
-    let shared = library.clone();
-    app.on_transfer_theme(move |exporting, selected| {
-        let Some(app) = weak.upgrade() else { return };
-        if !app.get_editable() || app.get_theme_busy() {
-            return;
-        }
-        let (preset, active) = {
-            let data = lock_games(&shared);
-            (
-                data.profile.preset(),
-                data.profile_file.clone().unwrap_or_else(|| path.clone()),
-            )
-        };
-        let alternative = if exporting && active == path {
-            ruststeam::data::profile_alternative(&path)
-        } else {
-            None
-        };
-        let path = if exporting {
-            active.with_file_name("theme.txt")
-        } else {
-            if selected.is_empty() {
-                return;
-            }
-            std::path::PathBuf::from(selected.as_str())
-        };
-        let weak = app.as_weak();
-        app.set_theme_busy(true);
-        app.set_theme_message("Работа с файлом…".into());
-        let task = std::thread::Builder::new()
-            .name("theme".into())
-            .spawn(move || {
-                let transfer = |file: &std::path::Path| {
-                    if exporting {
-                        preset.export(file).map(|()| None)
-                    } else {
-                        ThemePreset::import(file).map(Some)
-                    }
-                };
-                let mut file = path;
-                let mut result = transfer(&file);
-                if let (Some(alt), Err(e)) = (alternative, &result) {
-                    if e.kind() == std::io::ErrorKind::PermissionDenied {
-                        file = alt.join("theme.txt");
-                        result = transfer(&file);
-                    }
-                }
-                let _ = weak.upgrade_in_event_loop(move |app| {
-                    app.set_theme_busy(false);
-                    if result.is_ok() {
-                        app.set_theme_location(path_text(Some(&file)));
-                    }
-                    let message = match result {
-                        Ok(Some(theme)) if app.get_editable() => {
-                            apply_theme(&app, theme);
-                            app.invoke_edit(Edit::Preferences, 0, Default::default());
-                            "Тема применена."
-                        }
-                        Ok(Some(_)) => "Профиль недоступен для записи.",
-                        Ok(None) => "Тема сохранена в theme.txt.",
-                        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                            "Переименуйте существующий theme.txt перед экспортом."
-                        }
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                            "Выбранный файл темы не найден."
-                        }
-                        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-                            "Файл темы повреждён или версия не поддерживается."
-                        }
-                        Err(_) => "Ошибка доступа к файлу темы.",
-                    };
-                    app.set_theme_message(message.into());
-                });
-            });
-        if task.is_err() {
-            app.set_theme_busy(false);
-            app.set_theme_message("Не удалось запустить обработку темы.".into());
-        }
-    });
-}
-
 fn entry(catalog: &Catalog, game: &InstalledGame) -> GameEntry {
     let mut entry = to_game_entry(game, catalog.running, catalog.now);
     if let Some(local) = catalog.local(game.app_id) {
         entry.local_path = local.path.as_str().into();
-        entry.status = super::GameStatus::Installed;
-        entry.size_text = "Вне Steam".into();
+        entry.status = if catalog.local_running.contains(&game.app_id) {
+            super::GameStatus::Running
+        } else {
+            super::GameStatus::Installed
+        };
+        if local.size_on_disk == 0 {
+            entry.size_text = "Вне Steam".into();
+        }
     }
     if catalog.local_running.contains(&game.app_id) {
         entry.status = super::GameStatus::Running;
@@ -897,6 +872,7 @@ fn home_data(catalog: &Catalog) -> HomeData {
             app_id: game.app_id as i32,
             name: game.name.as_str().into(),
             text: text.into(),
+            done: profile.completed_notes.contains(&game.app_id),
         })
         .collect::<Vec<_>>();
     HomeData {

@@ -13,6 +13,7 @@ const STEAM_PATH_KEY: &str = "steam_path";
 const GAMES_PATH_KEY: &str = "games_path";
 const CARD_HOVER_KEY: &str = "card_hover";
 const LIQUID_GLASS_KEY: &str = "liquid_glass";
+const FRIENDS_KEY: &str = "experimental_friends";
 const TRAY_KEY: &str = "close_to_tray";
 
 /// Card effects are opt-in and stored separately from the versioned profile.
@@ -73,6 +74,7 @@ pub struct Settings {
     pub games_path: Option<PathBuf>,
     pub card_hover: CardHover,
     pub liquid_glass: bool,
+    pub experimental_friends: bool,
     pub close_to_tray: bool,
 }
 
@@ -104,6 +106,7 @@ impl Settings {
                 GAMES_PATH_KEY => settings.games_path = path(),
                 CARD_HOVER_KEY => settings.card_hover = CardHover::parse(value),
                 LIQUID_GLASS_KEY => settings.liquid_glass = value == "true",
+                FRIENDS_KEY => settings.experimental_friends = value == "true",
                 TRAY_KEY => settings.close_to_tray = value == "true",
                 _ => {}
             }
@@ -130,10 +133,11 @@ impl Settings {
             .unwrap_or(Path::new(""))
             .display();
         let content = format!(
-            "# RustSteam settings, generated automatically.\n{STEAM_PATH_KEY}={steam_path}\n{GAMES_PATH_KEY}={games_path}\n{CARD_HOVER_KEY}={}\n{LIQUID_GLASS_KEY}={}\n{TRAY_KEY}={}\n",
+            "# RustSteam settings, generated automatically.\n{STEAM_PATH_KEY}={steam_path}\n{GAMES_PATH_KEY}={games_path}\n{CARD_HOVER_KEY}={}\n{LIQUID_GLASS_KEY}={}\n{TRAY_KEY}={}\n{FRIENDS_KEY}={}\n",
             self.card_hover.key(),
             self.liquid_glass,
-            self.close_to_tray
+            self.close_to_tray,
+            self.experimental_friends
         );
         fs::write(path, content)
     }
@@ -147,22 +151,11 @@ impl Settings {
         path.is_dir() && path.join("steamapps").is_dir()
     }
 
-    /// Default location of the settings file: `%APPDATA%\RustSteam\settings.ini`.
-    ///
-    /// Fails when the `APPDATA` environment variable is missing, which on
-    /// Windows should never happen.
+    /// Use the roaming profile normally, and a sibling folder for QA.
     pub fn default_path() -> io::Result<PathBuf> {
-        let appdata = std::env::var_os("APPDATA")
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "APPDATA environment variable is not set",
-                )
-            })?;
-        Ok(PathBuf::from(appdata)
-            .join("RustSteam")
-            .join("settings.ini"))
+        crate::data::profile_folder()
+            .map(|dir| dir.join("settings.ini"))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "No client data folder"))
     }
 }
 
@@ -198,6 +191,28 @@ mod tests {
         settings.save(&path).unwrap();
         assert_eq!(Settings::load(&path).unwrap(), Settings::default());
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn experimental_friends_off_for_legacy_and_saved_only_after_opt_in() {
+        let path = temp_settings_path("friends-experimental");
+        for (input, expected) in [
+            ("liquid_glass=true", false),
+            ("experimental_friends=true", true),
+            ("experimental_friends=maybe", false),
+        ] {
+            fs::write(&path, input).unwrap();
+            let settings = Settings::load(&path).unwrap();
+            settings.save(&path).unwrap();
+            let encoded = fs::read_to_string(&path).unwrap();
+            assert!(
+                encoded
+                    .lines()
+                    .any(|line| line == format!("experimental_friends={expected}")),
+                "{encoded}"
+            );
+        }
+        let _ = fs::remove_file(path);
     }
 
     #[test]

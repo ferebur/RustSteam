@@ -61,7 +61,7 @@ cargo build --release --locked
 
 RustSteam 读取本地清单文件，并从 Steam 缓存中获取游戏封面。游戏启动请求通过 `steam://run/<app_id>` 交由官方客户端处理。游戏安装、身份验证和更新队列仍由 Steam 管理。
 
-合集、笔记和外观设置保存在 `%APPDATA%\RustSteam\profile.txt` 中。这些数据由当前 Windows 用户共用，不会与 Steam 账号同步。内置网页聊天使用 WebView2。
+合集、笔记和外观设置保存在 `%APPDATA%\RustSteam\profile.txt` 中。这些数据由当前 Windows 用户共用，不会与 Steam 账号同步。设置底部的“实验性功能”中，Steam 好友和液态玻璃效果默认关闭。启用 Steam 好友后，可以使用 SteamID64 和个人 API 密钥，通过官方 Steam Web API 手动获取好友列表。密钥不会保存，关闭该功能时也不需要密钥。RustSteam 不支持收发聊天消息。
 
 如需了解[已实现的功能和测试情况](docs/STATUS.md)以及[性能测试结果](docs/performance-2026-12-23.md)，请参阅项目文档（俄语）。
 

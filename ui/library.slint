@@ -110,6 +110,7 @@ export component LibraryPage inherits Rectangle {
             for name[i] in ["Все", "Запускались", "Обновления"] : Action {
                 label: name;
                 tab: true; liquid-material: true; material-blur: false;
+                underline: true;
                 active: root.filter == (i == 0 ? Filter.all : i == 1 ? Filter.played : Filter.updates);
                 clicked => {
                     root.filter = i == 0 ? Filter.all : i == 1 ? Filter.played : Filter.updates;

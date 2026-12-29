@@ -22,7 +22,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::steam::library::{tokenize, ParseError, Token};
 
@@ -220,8 +220,8 @@ pub fn parse_app_manifest(acf: &str) -> Result<AppManifest, ParseError> {
 ///
 /// For every library, reads `<library>\steamapps\appmanifest_*.acf`, skips
 /// unreadable and broken files, keeps only games whose `StateFlags` bit 4 is
-/// set, deduplicates by app id (the first occurrence wins) and returns the
-/// result sorted by name, case-insensitively.
+/// set and the install folder is not known to be missing. A verified copy
+/// wins over an inaccessible one. Equal copies retain library order.
 pub fn scan_installed_games(libraries: &[PathBuf]) -> Vec<InstalledGame> {
     scan_library(libraries).games
 }
@@ -234,11 +234,45 @@ pub struct LibraryScan {
     pub remaining: BTreeMap<u32, u64>,
 }
 
+enum Installation {
+    Present,
+    Missing,
+    Unavailable,
+}
+
+// A manifest can outlive its installation. Only a reachable common directory
+// can establish absence. Preserve offline mounts and inaccessible junctions.
+// This runs on the existing library worker and never enumerates game contents.
+fn installation(common: &Path, dir: &str) -> Installation {
+    if dir.contains(':')
+        || dir
+            .split(['/', '\\'])
+            .any(|part| matches!(part, "" | "." | ".."))
+    {
+        return Installation::Missing;
+    }
+    let path = common.join(dir);
+    match fs::metadata(&path) {
+        Ok(info) if info.is_dir() => Installation::Present,
+        Ok(_) => Installation::Missing,
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && fs::read_dir(common).is_ok()
+                && fs::symlink_metadata(&path)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            Installation::Missing
+        }
+        Err(_) => Installation::Unavailable,
+    }
+}
+
 /// Collect active jobs before filtering out incomplete installations.
 pub fn scan_library(libraries: &[PathBuf]) -> LibraryScan {
     let mut games = Vec::new();
     let mut remaining = BTreeMap::new();
     let mut seen_app_ids = HashSet::new();
+    let mut unverified = Vec::new();
 
     for library in libraries {
         let Ok(entries) = fs::read_dir(library.join(STEAM_APPS_DIR)) else {
@@ -251,6 +285,7 @@ pub fn scan_library(libraries: &[PathBuf]) -> LibraryScan {
             .collect();
         file_names.sort();
 
+        let common = library.join(STEAM_APPS_DIR).join("common");
         for file_name in file_names {
             let path = library.join(STEAM_APPS_DIR).join(&file_name);
             let Ok(content) = fs::read_to_string(&path) else {
@@ -262,11 +297,24 @@ pub fn scan_library(libraries: &[PathBuf]) -> LibraryScan {
             if let Some(bytes) = manifest.active_remaining() {
                 remaining.entry(manifest.app_id).or_insert(bytes);
             }
-            if !manifest.is_fully_installed() || !seen_app_ids.insert(manifest.app_id) {
+            if !manifest.is_fully_installed() || seen_app_ids.contains(&manifest.app_id) {
                 continue;
             }
+            let destination = match installation(&common, &manifest.install_dir) {
+                Installation::Missing => continue,
+                Installation::Present => {
+                    seen_app_ids.insert(manifest.app_id);
+                    &mut games
+                }
+                Installation::Unavailable => {
+                    // Keep the title on an inaccessible volume, but mark its
+                    // size unknown rather than charging unverified bytes.
+                    manifest.size_on_disk = 0;
+                    &mut unverified
+                }
+            };
             manifest.resolve_name();
-            games.push(InstalledGame {
+            destination.push(InstalledGame {
                 app_id: manifest.app_id,
                 name: manifest.name,
                 install_dir: manifest.install_dir,
@@ -280,6 +328,12 @@ pub fn scan_library(libraries: &[PathBuf]) -> LibraryScan {
         }
     }
 
+    // Fall back to Steam's last known record only if no verified copy exists.
+    games.extend(
+        unverified
+            .into_iter()
+            .filter(|game| seen_app_ids.insert(game.app_id)),
+    );
     games.sort_by_key(|game| game.name.to_lowercase());
     LibraryScan { games, remaining }
 }
@@ -474,11 +528,83 @@ mod tests {
     }
 
     #[test]
+    fn stale_manifest_neither_counts_bytes_nor_masks_a_second_installation() {
+        let root = std::env::temp_dir().join(format!("ruststeam-orphans-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let first = root.join("primary");
+        let apps = first.join("steamapps");
+        let common = apps.join("common");
+        fs::create_dir_all(common.join("Still here")).unwrap();
+        fs::write(common.join("File"), b"not a directory").unwrap();
+        let stale = manifest_acf(223710, "Absent", 4).replace("1024", "4695601334");
+        write_manifest(&apps, "appmanifest_223710.acf", &stale);
+        write_manifest(
+            &apps,
+            "appmanifest_10.acf",
+            &manifest_acf(10, "Still here", 6),
+        );
+        write_manifest(&apps, "appmanifest_11.acf", &manifest_acf(11, "File", 4));
+        write_manifest(&apps, "appmanifest_12.acf", &manifest_acf(12, "..", 4));
+        let active = manifest_acf(13, "Not yet here", 260)
+            .replace('}', r#""BytesToDownload" "180" "BytesDownloaded" "50" }"#);
+        write_manifest(&apps, "appmanifest_13.acf", &active);
+        let scan = super::scan_library(std::slice::from_ref(&first));
+        assert_eq!(scan.remaining.get(&13), Some(&130));
+        assert_eq!(scan.games.len(), 1);
+        assert_eq!(
+            (scan.games[0].app_id, scan.games[0].size_on_disk),
+            (10, 1024)
+        );
+        assert_eq!(
+            fs::read_to_string(apps.join("appmanifest_223710.acf")).unwrap(),
+            stale
+        );
+
+        let second = root.join("other");
+        let apps = second.join("steamapps");
+        fs::create_dir_all(apps.join("common/Available")).unwrap();
+        write_manifest(
+            &apps,
+            "appmanifest_223710.acf",
+            &manifest_acf(223710, "Available", 4),
+        );
+        let games = scan_installed_games(&[first, second.clone()]);
+        assert_eq!(games.len(), 2);
+        let live = games.iter().find(|g| g.app_id == 223710).unwrap();
+        assert_eq!(live.library, second);
+        assert_eq!(games.iter().map(|g| g.size_on_disk).sum::<u64>(), 2048);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn an_unavailable_common_folder_keeps_the_record_but_cannot_shadow_a_verified_copy() {
+        let root = std::env::temp_dir().join(format!("ruststeam-offline-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let live = root.join("online");
+        let offline = root.join("offline");
+        for library in [&offline, &live] {
+            let apps = library.join("steamapps");
+            fs::create_dir_all(&apps).unwrap();
+            write_manifest(&apps, "appmanifest_10.acf", &manifest_acf(10, "Example", 4));
+        }
+        fs::create_dir_all(live.join("steamapps/common/Example")).unwrap();
+        let fallback = scan_installed_games(std::slice::from_ref(&offline));
+        assert_eq!(fallback.len(), 1);
+        assert_eq!(fallback[0].size_on_disk, 0);
+        let games = scan_installed_games(&[offline, live.clone()]);
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].library, live);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn scans_temporary_library() {
         let root = std::env::temp_dir().join("ruststeam-manifest-scan");
         let _ = fs::remove_dir_all(&root);
         let steam_apps = root.join("steamapps");
-        fs::create_dir_all(&steam_apps).unwrap();
+        fs::create_dir_all(steam_apps.join("common/Team Fortress 2")).unwrap();
+        fs::create_dir_all(steam_apps.join("common/Counter-Strike 2")).unwrap();
+        fs::create_dir_all(steam_apps.join("common/Dota 2")).unwrap();
 
         // Two fully installed games, written out of alphabetical order.
         write_manifest(
