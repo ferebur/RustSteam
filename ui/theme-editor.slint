@@ -1,5 +1,5 @@
-import { ComboBox, LineEdit } from "std-widgets.slint";
-import { Action, Theme } from "controls.slint";
+import { LineEdit } from "std-widgets.slint";
+import { GlassPanel, Action, GlassSelect, ChoiceKind, Theme } from "controls.slint";
 
 component PaintField inherits HorizontalLayout {
     in property <string> title;
@@ -39,9 +39,20 @@ export component ThemeEditor inherits Rectangle {
     private property <bool> compact: root.height < 440px;
     private property <string> example-family: root.font-choice >= 0 && root.font-choice < root.families.length
         ? root.families[root.font-choice] : Theme.family;
-    background: #05060ab8;
+    in property <float> phase;
+    in property <float> ink;
+    in property <length> origin-x;
+    in property <length> origin-y;
+    background: #040610.with-alpha(root.phase * 0.60);
     TouchArea { }
+    if Theme.material-enabled : GlassPanel {
+        phase: root.phase;
+        origin-x: root.origin-x; origin-y: root.origin-y;
+        width: panel.width; height: panel.height;
+    }
     panel := Rectangle {
+        opacity: root.ink;
+        visible: root.ink > 0;
         width: min(638px, root.width - 32px);
         height: root.compact ? min(root.height - 20px, 372px) : 419px;
         border-radius: 12px;
@@ -114,12 +125,13 @@ export component ThemeEditor inherits Rectangle {
             HorizontalLayout {
                 height: 36px; spacing: 10px; cross-axis-alignment: center;
                 Text { text: root.busy ? "Загружаем шрифты…" : "Шрифт интерфейса"; color: Theme.text; horizontal-stretch: 1; }
-                ComboBox {
+                GlassSelect {
+                    kind: ChoiceKind.system-font;
                     width: 340px; height: 36px;
                     accessible-label: "Шрифты Windows";
                     enabled: !root.busy;
                     model: root.families;
-                    current-index <=> root.font-choice;
+                    current-index: root.font-choice;
                 }
             }
             HorizontalLayout {

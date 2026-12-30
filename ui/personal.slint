@@ -1,5 +1,6 @@
-import { ComboBox, ListView, LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
-import { Action, GlassSurface, NavItem, Toggle, Hint, Theme } from "controls.slint";
+import { ListView, LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
+import { Glass, GlassShape, LiquidGlass } from "liquid.slint";
+import { Action, GlassSelect, ChoiceKind, GlassSurface, NavItem, Toggle, Hint, Theme } from "controls.slint";
 import { Cover, Star, StatusBadge, GameEntry, GameStatus } from "games.slint";
 
 export struct Collection { name: string, count: int, member: bool }
@@ -10,7 +11,6 @@ export enum Edit { favorite, hide, member, create, delete, note, toggle-note, de
 component StyleChoice inherits HorizontalLayout {
     in property <string> title;
     in property <bool> info;
-    callback explain;
     in property <[string]> choices;
     in-out property <int> selected;
     callback edited;
@@ -18,10 +18,35 @@ component StyleChoice inherits HorizontalLayout {
     spacing: 8px;
     cross-axis-alignment: center;
     Text { text: root.title; font-size: Theme.body-size; color: Theme.text; }
-    if root.info : Action {
-        square: true; tab: true; width: 28px; height: 28px; icon: @image-url("icons/info.svg");
-        description: "Как плотность влияет на размер карточек и строк";
-        clicked => { root.explain(); }
+    if root.info : info := Rectangle {
+        width: 28px; height: 28px;
+        accessible-role: text;
+        accessible-label: "Плотность игр. " + self.help;
+        private property <string> help: "Выше — карточки и строки меньше, на экране помещается больше игр. Ниже — карточки крупнее, видно меньше игр.";
+        private property <float> reveal: hit.has-hover ? 1 : 0;
+        animate reveal { duration: 345ms; easing: ease-in-out; enabled: !Theme.reduced-motion; }
+        Image {
+            width: 17px; height: 17px; source: @image-url("icons/info.svg");
+            colorize: hit.has-hover ? Theme.accent : Theme.muted;
+        }
+        hit := TouchArea { }
+        if info.reveal > 0 : bubble := Rectangle {
+            width: min(308px, root.width - 14px);
+            height: 96px;
+            x: -min(info.x, 40px);
+            y: info.absolute-position.y > self.height + 18px ? -self.height - 9px : info.height + 9px;
+            LiquidGlass {
+                phase: info.reveal; tint: Theme.accent; surface: Theme.raised;
+                from-x: info.width / 2 - bubble.x; from-y: info.height / 2 - bubble.y;
+                refract: Theme.transparency-allowed;
+            }
+            Text {
+                width: parent.width - 28px; height: parent.height - 18px;
+                text: info.help; color: Theme.text; wrap: word-wrap;
+                font-size: 13px; vertical-alignment: center;
+                opacity: clamp((info.reveal - 0.78) / 0.22, 0, 1);
+            }
+        }
     }
     Rectangle { horizontal-stretch: 1; }
     for name[i] in root.choices : Action {
@@ -32,7 +57,6 @@ component StyleChoice inherits HorizontalLayout {
 }
 
 export component Appearance inherits Rectangle {
-    private property <bool> density-help;
     in-out property <bool> show-art;
     in-out property <bool> show-hero;
     in-out property <int> layout-mode;
@@ -143,13 +167,13 @@ export component Appearance inherits Rectangle {
                 text: Theme.family; color: Theme.text; font-size: 14px; width: 218px; overflow: elide;
                 horizontal-alignment: right;
             }
-            if Theme.custom-family == "" : ComboBox {
+            if Theme.custom-family == "" : GlassSelect {
+                kind: ChoiceKind.font;
                 width: 218px; height: 36px;
                 accessible-label: "Выбрать шрифт";
                 enabled: root.available;
                 model: Theme.families;
-                current-index <=> Theme.font-index;
-                selected => { root.edited(); }
+                current-index: Theme.font-index;
             }
         }
         if root.font-warning != "" : Hint { text: root.font-warning; }
@@ -168,13 +192,10 @@ export component Appearance inherits Rectangle {
         StyleChoice {
             title: "Плотность игр";
             info: true;
-            explain => { root.density-help = !root.density-help; }
+            z: 4;
             choices: ["Обычная", "Выше", "Ниже"];
             selected <=> Theme.density-index;
             edited => { root.edited(); }
-        }
-        if root.density-help : Hint {
-            text: "Выше — карточки в сетке меньше, строки списка ниже. На экране помещается больше игр. Ниже — карточки и строки крупнее.";
         }
         HorizontalLayout {
             height: 36px;
@@ -187,14 +208,14 @@ export component Appearance inherits Rectangle {
                 color: Theme.text;
                 horizontal-stretch: 1;
             }
-            ComboBox {
+            GlassSelect {
+                kind: ChoiceKind.hover;
                 width: min(218px, root.width * 0.53);
                 height: 36px;
                 accessible-label: "Эффект при наведении карточки";
                 enabled: root.hover-available;
                 model: ["Нет", "Парение", "Стеклянная кромка", "Лёгкий наклон"];
-                current-index <=> Theme.card-hover-index;
-                selected => { root.hover-chosen(Theme.card-hover-index); }
+                current-index: Theme.card-hover-index;
             }
         }
         if Theme.card-hover-index == 3 : Hint {
@@ -344,12 +365,29 @@ export component GameDetails inherits Rectangle {
     callback edit(Edit, int, string);
     callback close;
     callback launch;
+    callback close-game;
     callback steam;
     callback folder;
     callback new-collection;
     callback cover-folder;
     callback refresh-art;
     private property <bool> small: root.height < 500px;
+    private property <float> menu-phase: Glass.menu-open ? 1 : 0;
+    animate menu-phase { duration: 315ms; easing: ease-in-out; enabled: !Theme.reduced-motion; }
+    private property <bool> menu-keys: Glass.menu-keys && Glass.menu-open;
+    private property <bool> second: Glass.menu-second;
+    function focus-item() {
+        if root.menu-keys && root.menu-phase >= 0.99 {
+            if root.second { second-item.take-focus(); } else { first-item.take-focus(); }
+        }
+    }
+    changed menu-phase => { root.focus-item(); }
+    changed second => { root.focus-item(); }
+    changed menu-keys => {
+        if !root.menu-keys && Glass.menu-keys { more.take-focus(); }
+        else { root.focus-item(); }
+    }
+    changed designing => { Glass.menu-open = false; }
     background: Theme.material-enabled ? transparent : Theme.panel;
     border-radius: 16px;
     clip: true;
@@ -361,12 +399,6 @@ export component GameDetails inherits Rectangle {
             height: root.small ? 80px : 148px;
             Cover { game: root.game; large: true; }
             Rectangle { background: @linear-gradient(0deg, #090b13f5, #090b131a); }
-            Action {
-                x: 12px; y: 12px; height: 32px; width: 164px; glass: true; liquid-material: true;
-                label: root.designing ? "К карточке" : "Оформление игры";
-                enabled: root.editable;
-                clicked => { root.designing = !root.designing; }
-            }
             Action {
                 x: parent.width - self.width - 12px; y: 12px;
                 width: 32px; height: 32px; glass: true; square: true; liquid-material: true;
@@ -457,9 +489,11 @@ export component GameDetails inherits Rectangle {
                     spacing: 10px;
                     cross-axis-alignment: center;
                     Action {
-                        label: root.gamepad ? "Играть · A" : "Играть";
+                        label: (root.game.status == GameStatus.running ? "Выйти" : "Играть") + (root.gamepad ? " · A" : "");
                         width: 162px; height: 48px; label-size: 16px;
-                        primary: true; liquid-material: true; icon: @image-url("icons/play.svg"); clicked => { root.launch(); }
+                        primary: true; liquid-material: true;
+                        icon: root.game.status == GameStatus.running ? @image-url("icons/stop.svg") : @image-url("icons/play.svg");
+                        clicked => { if root.game.status == GameStatus.running { root.close-game(); } else { root.launch(); } }
                     }
                     StatusBadge { status: root.game.status; update-requested => { root.steam(); } }
                     Text {
@@ -553,6 +587,62 @@ export component GameDetails inherits Rectangle {
                 }
             }
         }
+    }
+    if Glass.menu-open : TouchArea {
+        clicked => { Glass.menu-keys = false; Glass.menu-open = false; }
+        scroll-event(event) => { Glass.menu-keys = false; Glass.menu-open = false; return accept; }
+    }
+    more := Action {
+        x: root.width - 84px; y: 12px;
+        width: 32px; height: 32px; square: true; glass: true;
+        border-radius: 16px; description: "Меню игры"; tooltip-text: "";
+        clicked => {
+            Glass.menu-keys = Glass.keyboard;
+            Glass.menu-second = false;
+            Glass.menu-open = !Glass.menu-open;
+        }
+
+    }
+    menu := Rectangle {
+        width: 204px; height: 94px;
+        x: more.x - self.width - 8px; y: more.y;
+        visible: Glass.menu-open || root.menu-phase > 0;
+        LiquidGlass {
+            phase: root.menu-phase;
+            shape: GlassShape.menu;
+            from-x: more.x + more.width / 2 - menu.x;
+            from-y: more.height / 2;
+            surface: Theme.panel; tint: Theme.raised;
+            refract: Theme.transparency-allowed;
+        }
+        VerticalLayout {
+            padding: 7px; spacing: 3px;
+            opacity: clamp((root.menu-phase - 0.75) / 0.25, 0, 1);
+            visible: root.menu-phase > 0.75;
+            first-item := Action {
+                width: parent.width - 14px; height: 38px; tab: true;
+                label: root.game.favorite ? "Убрать из избранного" : "В избранное";
+                icon: @image-url("icons/star-filled.svg"); icon-color: #ffce70;
+                enabled: root.editable && Glass.menu-open;
+                clicked => {
+                    Glass.menu-open = false;
+                    root.edit(Edit.favorite, root.game.app-id, "");
+                }
+            }
+            Rectangle { height: 1px; background: #ffffff26; }
+            second-item := Action {
+                width: parent.width - 14px; height: 38px; tab: true;
+                label: root.designing ? "К карточке" : "Оформление игры";
+                icon: @image-url("icons/settings.svg");
+                enabled: root.editable && Glass.menu-open;
+                clicked => { Glass.menu-open = false; root.designing = !root.designing; }
+            }
+        }
+    }
+    HorizontalLayout {
+        x: more.x; y: more.y; width: more.width; height: more.height;
+        alignment: center; cross-axis-alignment: center; spacing: 3px;
+        for i in 3 : Rectangle { width: 3px; height: 3px; background: Theme.text; border-radius: 2px; }
     }
 }
 

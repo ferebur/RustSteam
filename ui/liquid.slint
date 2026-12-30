@@ -1,0 +1,76 @@
+// Geometry is in logical window coordinates. Capture is explicit and never
+// part of a rendering binding, so a frame cannot snapshot itself recursively.
+export enum GlassShape { panel, menu, dice, edge, storage }
+export struct GlassFrame {
+    width: float, height: float, left: float, top: float,
+    anchor-x: float, anchor-y: float, phase: float, shape: GlassShape,
+    tint: color, surface: color, pixels: image, footer: float,
+}
+export global Glass {
+    callback capture(float, float, float, float) -> image;
+    pure callback render(GlassFrame) -> image;
+    in-out property <bool> menu-open;
+    in-out property <bool> menu-second;
+    in-out property <bool> menu-keys;
+    in-out property <string> help;
+    in-out property <length> help-x;
+    in-out property <length> help-y;
+    in-out property <length> help-half;
+    in-out property <bool> keyboard;
+    in-out property <length> source-x;
+    in-out property <length> source-y;
+    public function mark(x: length, y: length) {
+        Glass.source-x = x;
+        Glass.source-y = y;
+    }
+}
+
+// One destination and one fixed origin. The backing image extends over the
+// gap to the origin but has no input handlers and never participates in layout.
+export component LiquidGlass inherits Rectangle {
+    in property <length> from-x: self.width / 2;
+    in property <length> from-y: self.height / 2;
+    in property <color> tint: #8caac9;
+    in property <color> surface: #191e29;
+    in property <GlassShape> shape;
+    in property <float> phase;
+    in property <image> cover;
+    in property <length> footer;
+    in property <bool> refract: true;
+    private property <bool> edge: root.shape == GlassShape.edge;
+    private property <length> left: root.edge ? 0px : min(0px, root.from-x) - 9px;
+    private property <length> top: root.edge ? 0px : min(0px, root.from-y) - 9px;
+    private property <length> span-x: root.edge ? root.width : max(root.width, root.from-x) + 9px - root.left;
+    private property <length> span-y: root.edge ? root.height : max(root.height, root.from-y) + 9px - root.top;
+    private property <image> empty;
+    private property <image> sample;
+    private property <bool> sampled;
+    private property <bool> live: root.phase > 0 && root.width > 0px && root.height > 0px;
+    changed live => {
+        if !root.live {
+            root.sample = root.empty;
+            root.sampled = false;
+        }
+    }
+    Timer {
+        interval: 1ms;
+        running: root.live && root.refract && !root.edge && !root.sampled;
+        triggered => {
+            root.sample = Glass.capture((root.absolute-position.x + root.left) / 1px,
+                (root.absolute-position.y + root.top) / 1px, root.span-x / 1px, root.span-y / 1px);
+            root.sampled = true;
+        }
+    }
+    if root.live && (root.edge || !root.refract || root.sampled) : Image {
+        x: root.left; y: root.top;
+        width: root.span-x; height: root.span-y;
+        image-fit: fill;
+        source: Glass.render({
+            width: root.width / 1px, height: root.height / 1px,
+            left: root.left / 1px, top: root.top / 1px,
+            anchor-x: root.from-x / 1px, anchor-y: root.from-y / 1px,
+            phase: root.phase, shape: root.shape, tint: root.tint, surface: root.surface,
+            pixels: root.edge ? root.cover : root.sample, footer: root.footer / 1px,
+        });
+    }
+}

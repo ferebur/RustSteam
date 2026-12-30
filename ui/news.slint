@@ -1,0 +1,117 @@
+import { ListView } from "std-widgets.slint";
+import { Action, Theme } from "controls.slint";
+import { Cover, GameEntry } from "games.slint";
+
+export struct NewsRow {
+    game: GameEntry,
+    headline: string,
+    date: string,
+    article: string,
+    details: string,
+}
+
+export component UpcomingUpdates inherits Rectangle {
+    in property <[NewsRow]> entries;
+    in property <bool> busy;
+    in property <bool> unavailable;
+    in property <string> hint;
+    in property <int> visible-rows: 2;
+    callback refresh();
+    callback open(int, string);
+    private property <bool> compact: root.width < 720px;
+    height: 56px + (root.entries.length == 0 ? 34px : min(root.entries.length, root.visible-rows) * 68px);
+    vertical-stretch: 0;
+    Rectangle { y: 0px; height: 1px; background: Theme.line; }
+    VerticalLayout {
+        padding-top: 10px;
+        spacing: 8px;
+        HorizontalLayout {
+            height: 38px;
+            spacing: 12px;
+            cross-axis-alignment: center;
+            Text {
+                text: "Предстоящие обновления";
+                color: Theme.text;
+                font-size: 16px;
+                font-weight: 600;
+            }
+            Text {
+                min-width: 0px;
+                horizontal-stretch: 1;
+                text: root.busy ? "Проверка…" : root.hint;
+                horizontal-alignment: right;
+                color: Theme.muted;
+                font-size: 12px;
+                overflow: elide;
+            }
+            Action {
+                label: root.compact ? "" : "Проверить";
+                description: "Проверить анонсы Steam";
+                tooltip-text: root.hint == "" ? self.description : self.description + "\n" + root.hint;
+                icon: @image-url("icons/refresh.svg");
+                square: root.compact;
+                enabled: !root.busy;
+                clicked => { root.refresh(); }
+            }
+        }
+        if root.entries.length == 0 : Text {
+            text: root.busy ? "Ищем официальные анонсы Steam…"
+                : root.unavailable ? "Анонсы недоступны. Повторите проверку позже."
+                : "Нет анонсированных обновлений";
+            color: Theme.muted;
+            font-size: 13px;
+            vertical-alignment: center;
+        }
+        if root.entries.length > 0 : ListView {
+            for entry in root.entries : Rectangle {
+                height: 68px;
+                Rectangle {
+                    height: 62px;
+                    border-radius: 12px;
+                    background: Theme.panel;
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 14px;
+                        spacing: 12px;
+                        cross-axis-alignment: center;
+                        Cover { game: entry.game; width: 82px; height: 38px; border-radius: 7px; }
+                        VerticalLayout {
+                            min-width: 0px;
+                            horizontal-stretch: 1;
+                            spacing: 3px;
+                            alignment: center;
+                            Text {
+                                text: entry.game.name;
+                                color: Theme.text;
+                                font-size: 14px;
+                                font-weight: 600;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: entry.headline;
+                                color: Theme.muted;
+                                font-size: 12px;
+                                overflow: elide;
+                            }
+                        }
+                        Text {
+                            text: entry.date;
+                            color: Theme.accent;
+                            font-size: 13px;
+                            font-weight: 600;
+                        }
+                        Action {
+                            label: root.compact ? "" : "Анонс";
+                            show-description: true;
+                            square: root.compact;
+                            description: "Открыть официальный анонс Steam";
+                            tooltip-text: entry.headline + "\n" + entry.details;
+                            icon: @image-url("icons/external.svg");
+                            clicked => { root.open(entry.game.app-id, entry.article); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

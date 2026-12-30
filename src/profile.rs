@@ -405,7 +405,7 @@ impl Profile {
         })
     }
 
-    fn write_atomic(
+    pub(crate) fn write_atomic(
         path: &Path,
         create_only: bool,
         write: impl FnOnce(File) -> io::Result<()>,
@@ -670,7 +670,7 @@ impl Profile {
     }
 }
 
-fn read_text(path: &Path) -> io::Result<Option<String>> {
+pub(crate) fn read_text(path: &Path) -> io::Result<Option<String>> {
     let file = match File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -776,7 +776,7 @@ fn unescape(text: &str) -> io::Result<String> {
     Ok(note)
 }
 
-fn check_size(size: u64) -> io::Result<()> {
+pub(crate) fn check_size(size: u64) -> io::Result<()> {
     if size > MAX_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,

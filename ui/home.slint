@@ -81,7 +81,6 @@ component Panel inherits Rectangle {
 }
 
 export component HomePage inherits Rectangle {
-    in property <bool> friends-enabled;
     in property <HomeData> data;
     in property <[Collection]> collections;
     in property <bool> editable;
@@ -98,6 +97,7 @@ export component HomePage inherits Rectangle {
     callback create;
     callback details(int);
     callback launch(int);
+    callback close-game(int);
     callback update(int);
     vertical-stretch: 1;
 
@@ -115,7 +115,6 @@ export component HomePage inherits Rectangle {
             alignment: start;
             Hint { text: "Выберите блоки и меняйте их порядок стрелками. Изменения сохраняются автоматически."; }
             for block[i] in root.data.blocks : Rectangle {
-                visible: block.kind != HomeKind.friends || root.friends-enabled;
                 background: Theme.panel;
                 border-radius: 12px;
                 height: 60px;
@@ -188,7 +187,6 @@ export component HomePage inherits Rectangle {
             spacing: Theme.gap;
             alignment: start;
             for block in root.data.visible : VerticalLayout {
-                visible: block != HomeKind.friends || root.friends-enabled;
                 if block == HomeKind.recent && root.data.recent.length > 0 && root.show-hero : Spotlight {
                     private property <int> slide;
                     height: root.height < 450px ? 166px : 212px;
@@ -198,6 +196,7 @@ export component HomePage inherits Rectangle {
                     editable: root.editable;
                     step(delta) => { self.slide = mod(self.index + self.count + delta, max(1, self.count)); }
                     launch => { root.launch(self.game.app-id); }
+                    close-game => { root.close-game(self.game.app-id); }
                     details => { root.details(self.game.app-id); }
                     update => { root.update(self.game.app-id); }
                     favorite => { root.edit(Edit.favorite, self.game.app-id, ""); }
@@ -213,6 +212,7 @@ export component HomePage inherits Rectangle {
                         game: entry;
                         editable: root.editable;
                         launch => { root.launch(self.game.app-id); }
+                        close-game => { root.close-game(self.game.app-id); }
                         details => { root.details(self.game.app-id); }
                         update => { root.update(self.game.app-id); }
                         favorite => { root.edit(Edit.favorite, self.game.app-id, ""); }
@@ -283,6 +283,7 @@ export component HomePage inherits Rectangle {
                         compact: true;
                         editable: root.editable;
                         launch => { root.launch(self.game.app-id); }
+                        close-game => { root.close-game(self.game.app-id); }
                         details => { root.details(self.game.app-id); }
                         update => { root.update(self.game.app-id); }
                         favorite => { root.edit(Edit.favorite, self.game.app-id, ""); }

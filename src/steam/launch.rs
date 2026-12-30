@@ -145,7 +145,7 @@ fn open_steam_url(url: &str) -> std::io::Result<()> {
 
 // Only fixed URLs and numeric app IDs may reach the shell.
 #[cfg(windows)]
-fn open_url(url: &str) -> std::io::Result<()> {
+pub(super) fn open_url(url: &str) -> std::io::Result<()> {
     use std::os::windows::process::CommandExt;
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;

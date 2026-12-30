@@ -56,16 +56,16 @@ impl fmt::Display for ParseError {
 impl std::error::Error for ParseError {}
 
 /// A parsed VDF value: a string or a nested object of entries.
-type Entries<'a> = Vec<(&'a str, Value<'a>)>;
+pub(super) type Entries<'a> = Vec<(&'a str, Value<'a>)>;
 
 #[derive(Debug)]
-enum Value<'a> {
+pub(super) enum Value<'a> {
     Str(&'a str),
     Obj(Entries<'a>),
 }
 
 impl Value<'_> {
-    fn as_str(&self) -> Option<&str> {
+    pub(super) fn as_str(&self) -> Option<&str> {
         match self {
             Value::Str(value) => Some(value),
             Value::Obj(_) => None,
@@ -214,7 +214,7 @@ fn read_string(input: &str, start: usize) -> Result<(Cow<'_, str>, usize), Parse
 
 /// Parses the file root. Accepts both a bare sequence of key/value pairs (the
 /// usual Steam layout) and an object wrapped in braces.
-fn parse_root<'a>(tokens: &'a [Token<'_>]) -> Result<Entries<'a>, ParseError> {
+pub(super) fn parse_root<'a>(tokens: &'a [Token<'_>]) -> Result<Entries<'a>, ParseError> {
     let mut pos = 0;
     if matches!(tokens.first(), Some(Token::OpenBrace)) {
         parse_object(tokens, &mut pos)

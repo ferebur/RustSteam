@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use ruststeam::local::LocalGame;
 use ruststeam::profile::Profile;
+use ruststeam::steam::exit::GameProcess;
 use ruststeam::steam::manifest::InstalledGame;
 use ruststeam::steam::status::{game_status, GameStatus};
 
@@ -19,7 +20,7 @@ pub(super) struct Catalog {
     pub original_titles: BTreeMap<u32, String>,
     pub remaining: BTreeMap<u32, u64>,
     pub running: Option<u32>,
-    pub local_running: BTreeSet<u32>,
+    pub local_running: BTreeMap<u32, GameProcess>,
     pub now: u64,
     pub streaks: Streaks,
     pub root: Option<PathBuf>,
@@ -85,10 +86,21 @@ impl Catalog {
     /// None delegates to Steam. A stale UI row must never trigger a launch.
     pub fn launch_target(&self, id: u32) -> Result<Option<&LocalGame>, &'static str> {
         let game = self.game(id).ok_or("Игра больше недоступна.")?;
-        if self.local_running.contains(&id) || self.running == Some(id) {
+        if self.local_running.contains_key(&id) || self.running == Some(id) {
             return Err("Игра уже запущена.");
         }
         Ok(self.local(id).or_else(|| self.profile.direct_target(game)))
+    }
+
+    pub fn close_target(&self, id: u32) -> Result<GameProcess, &'static str> {
+        let game = self.game(id).ok_or("Игра больше недоступна.")?;
+        if let Some(process) = self.local_running.get(&id) {
+            if self.profile.local_games.contains_key(&id) && self.local(id).is_none() {
+                return Err("Состав библиотеки изменился. Обновите список игр.");
+            }
+            return Ok(process.clone());
+        }
+        GameProcess::steam(game, self.running)
     }
 
     pub fn insert_local(&mut self, local: LocalGame) -> Result<u32, &'static str> {
@@ -98,7 +110,7 @@ impl Catalog {
         Ok(id)
     }
 
-    pub fn mark_launched(&mut self, id: u32, time: u64) {
+    pub fn mark_launched(&mut self, id: u32, time: u64, pid: u32) {
         if let Some(local) = self
             .profile
             .local_games
@@ -106,11 +118,12 @@ impl Catalog {
             .or_else(|| self.profile.direct_games.get_mut(&id))
         {
             local.last_played = time;
+            self.local_running
+                .insert(id, GameProcess::local(pid, &local.path));
             self.now = time;
             if let Some(game) = self.games.iter_mut().find(|game| game.app_id == id) {
                 game.last_played = Some(time);
             }
-            self.local_running.insert(id);
         }
     }
 
@@ -308,9 +321,12 @@ mod tests {
         assert_eq!(c.launch_target(1), Ok(Some(&exe)));
         assert_eq!(c.launch_target(2), Ok(None));
         assert!(c.local(1).is_none());
-        c.mark_launched(1, 200);
+        c.mark_launched(1, 200, 123);
         assert!(c.launch_target(1).is_err());
+        assert_eq!(c.close_target(1), Ok(GameProcess::local(123, &exe.path)));
+        assert!(c.close_target(2).is_err());
         c.mark_local_finished(1, 300);
+        assert!(c.close_target(1).is_err());
         let steam = catalog().games;
         c.replace_scan(steam.clone());
         assert_eq!(c.game(1).unwrap().last_played, Some(200));
@@ -348,10 +364,13 @@ mod tests {
                 last_played: 0,
             })
             .unwrap();
-        c.mark_launched(id, 1000);
-        assert!(c.local_running.contains(&id));
+        c.mark_launched(id, 1000, 456);
+        assert_eq!(
+            c.close_target(id),
+            Ok(GameProcess::local(456, r"D:\Apps\Puzzle.exe"))
+        );
         c.mark_local_finished(id, 4600);
-        assert!(!c.local_running.contains(&id));
+        assert!(c.close_target(id).is_err());
         assert_eq!(c.local(id).unwrap().last_played, 1000);
         assert_eq!(
             last_played(c.game(id).unwrap().last_played, c.now),
@@ -370,7 +389,7 @@ mod tests {
                 last_played: 0,
             })
             .unwrap();
-        c.mark_launched(id, 1000);
+        c.mark_launched(id, 1000, 789);
         c.replace_scan(steam);
         assert_eq!(c.game(id).unwrap().last_played, Some(1000));
         assert_eq!(c.local(id).unwrap().last_played, 1000);
@@ -382,6 +401,7 @@ mod tests {
         c.replace_scan(vec![collision]);
         assert_eq!(c.games.len(), 1);
         assert!(c.local(id).is_none());
+        assert!(c.close_target(id).is_err());
         c.replace_scan(vec![]);
         assert!(c.local(id).is_some());
     }

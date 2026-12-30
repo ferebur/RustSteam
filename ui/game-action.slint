@@ -1,0 +1,88 @@
+import { GlassPanel, Action, GlassSurface, Theme } from "controls.slint";
+
+export struct GamePrompt {
+    question: string,
+    game: string,
+    explanation: string,
+    confirm: string,
+}
+
+export component GameActionDialog inherits Rectangle {
+    in property <GamePrompt> prompt;
+    in property <bool> positive;
+    callback answer(bool);
+    in property <float> phase;
+    in property <float> ink;
+    in property <length> origin-x;
+    in property <length> origin-y;
+    background: #040610.with-alpha(root.phase * 0.60);
+    TouchArea {
+        clicked => { root.answer(false); }
+        scroll-event(event) => { accept }
+    }
+    if Theme.material-enabled : GlassPanel {
+        phase: root.phase;
+        origin-x: root.origin-x; origin-y: root.origin-y;
+        width: panel.width; height: panel.height;
+    }
+    panel := Rectangle {
+        opacity: root.ink;
+        visible: root.ink > 0;
+        width: min(430px, root.width - 32px);
+        height: 212px;
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        background: Theme.material-enabled ? transparent : Theme.panel;
+        border-radius: 16px;
+        if Theme.material-enabled : GlassSurface {
+            tint: Theme.panel;
+            radius: panel.border-radius;
+            tint-alpha: 0.94;
+            blur-radius: 8px;
+        }
+        TouchArea { scroll-event(event) => { accept } }
+        VerticalLayout {
+            padding: 20px;
+            spacing: 8px;
+            Text {
+                text: root.prompt.question;
+                color: Theme.text;
+                font-size: 20px;
+                font-weight: 700;
+            }
+            Text {
+                text: root.prompt.game;
+                color: Theme.text;
+                font-size: 15px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.prompt.explanation;
+                color: Theme.muted;
+                font-size: 13px;
+                wrap: word-wrap;
+                max-lines: 3;
+                overflow: elide;
+                vertical-alignment: top;
+                vertical-stretch: 1;
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 10px;
+                Action {
+                    label: "Отмена";
+                    primary: !root.positive;
+                    liquid-material: true;
+                    clicked => { root.answer(false); }
+                }
+                Action {
+                    label: root.prompt.confirm;
+                    primary: root.positive;
+                    liquid-material: true;
+                    clicked => { root.answer(true); }
+                }
+            }
+        }
+    }
+}

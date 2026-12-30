@@ -1,14 +1,20 @@
+import { Glass, GlassFrame, GlassShape, LiquidGlass } from "liquid.slint";
+export { Glass, GlassFrame, GlassShape }
 import { FriendsPane, FriendRow } from "friends.slint";
 export { FriendRow }
 import { LineEdit, ListView, ScrollView } from "std-widgets.slint";
-import { Action, EmptyState, GlassRim, GlassSurface, Hint, Theme, NavItem, Toggle } from "controls.slint";
+import { GlassMotion, GlassPanel, Choices, ChoiceKind, Action, EmptyState, GlassRim, GlassSurface, Hint, Theme, NavItem, Toggle } from "controls.slint";
 import { Cover, Art, GameEntry, GameStatus } from "games.slint";
+import { GameActionDialog, GamePrompt } from "game-action.slint";
+export { GamePrompt }
 import { ThemeEditor } from "theme-editor.slint";
 import { LibraryPage, Scope, Filter } from "library.slint";
 import { Appearance, Collection, CollectionDialog, GameDetails, Edit, FileTarget } from "personal.slint";
 export { FileTarget }
 import { StoragePage, StorageGroup, StorageItem, FoundGame } from "storage.slint";
 import { HomePage, HomeBlock, HomeKind, HomeNote, HomeData } from "home.slint";
+import { NewsRow, UpcomingUpdates } from "news.slint";
+export { NewsRow }
 
 export { Art, GameEntry, GameStatus, Scope, Filter, Collection, Edit, StorageGroup, StorageItem, FoundGame }
 export { HomeBlock, HomeKind, HomeNote, HomeData }
@@ -28,7 +34,7 @@ component RandomGameAction inherits Rectangle {
     private property <float> reveal: root.enabled && (button.hovered || button.keyboard-focused) ? 1.0 : 0.0;
     private property <float> phase: clamp(root.reveal, 0.0, 1.0);
     animate reveal {
-        duration: 170ms;
+        duration: Theme.material-enabled ? 330ms : 170ms;
         easing: spring(0);
         enabled: !Theme.reduced-motion;
     }
@@ -38,7 +44,9 @@ component RandomGameAction inherits Rectangle {
     button := Action {
         width: root.width;
         height: root.height;
-        square: root.phase < 0.01;
+        square: true;
+        tooltip-text: "";
+        flat-face: Theme.material-enabled && !Theme.reduced-motion && root.phase > 0.001;
         liquid-material: true;
         // Morph the compact control without a new backdrop pass.
         material-blur: false;
@@ -46,6 +54,14 @@ component RandomGameAction inherits Rectangle {
         description: "Случайная игра";
         enabled: root.enabled;
         clicked => { root.clicked(); }
+    }
+    if Theme.material-enabled && !Theme.reduced-motion : LiquidGlass {
+        x: root.width - 152px; width: 152px;
+        phase: root.phase;
+        shape: GlassShape.dice;
+        refract: true;
+        from-x: 133px; from-y: 19px;
+        surface: Theme.raised; tint: Theme.panel;
     }
     Rectangle {
         x: 0px; y: 0px;
@@ -58,7 +74,7 @@ component RandomGameAction inherits Rectangle {
             height: parent.height;
             text: "Случайная игра";
             color: Theme.text;
-            opacity: clamp((root.phase - 0.30) / 0.65, 0.0, 1.0) * (root.enabled ? 1.0 : 0.6);
+            opacity: clamp((root.phase - 0.74) / 0.26, 0.0, 1.0) * (root.enabled ? 1.0 : 0.6);
             font-size: 13px;
             font-weight: 600;
             horizontal-alignment: center;
@@ -262,8 +278,7 @@ export component AppWindow inherits Window {
         && shortcuts.has-focus;
     callback controller-toggled(bool);
     changed controller-active => { root.controller-toggled(root.controller-active); }
-    out property <int> game-columns: root.couch ? max(1, min(5, floor((main.width + Theme.gap) / 326px)))
-        : root.layout-mode == 0 ? max(2, min(7, floor((main.width + Theme.gap) / Theme.card-width))) : 1;
+    out property <int> game-columns: root.layout-mode == 0 ? max(2, min(7, floor((main.width + Theme.gap) / Theme.card-width))) : 1;
     in property <[GameEntry]> featured-games;
     in-out property <int> featured-index;
     out property <GameEntry> featured-game: root.featured-games[root.featured-index];
@@ -271,6 +286,19 @@ export component AppWindow inherits Window {
     in property <int> pending-updates: -1;
     in property <bool> downloads-busy;
     in property <[GameEntry]> download-entries;
+    in property <[NewsRow]> upcoming;
+    in property <bool> news-busy;
+    in property <bool> news-unavailable;
+    in property <string> news-hint;
+    in-out property <int> news-delay;
+    Timer {
+        interval: max(1, root.news-delay) * 1s;
+        running: root.news-delay > 0 && !root.news-busy;
+        triggered => {
+            root.news-delay = 0;
+            root.news-requested(false);
+        }
+    }
     in property <string> remaining-text;
     in property <int> active-downloads;
     Timer {
@@ -292,6 +320,7 @@ export component AppWindow inherits Window {
     in property <bool> adding-found;
     callback load-drives();
     callback start-scan();
+    callback restore-scan();
     callback dismiss-scan();
     callback accept-found(int);
     callback found-saved(int, string);
@@ -380,6 +409,7 @@ export component AppWindow inherits Window {
     callback friends-requested(bool);
     changed friends-enabled => {
         if !root.friends-enabled { root.friends-open = false; root.forget-friends(); }
+        if root.home { root.rebuild(); }
     }
     in-out property <bool> friends-open;
     in-out property <[FriendRow]> friend-rows;
@@ -398,9 +428,30 @@ export component AppWindow inherits Window {
     callback cover-folder;
     callback refresh-art;
     callback game-clicked(int);
+    callback close-game(int);
+    callback answer-game(bool);
+    in property <bool> game-action-busy;
+    in-out property <GamePrompt> game-prompt;
+    out property <bool> game-prompt-open: root.game-prompt.question != "";
+    private property <bool> positive-answer;
+    private property <GamePrompt> shown-prompt;
+    changed game-prompt-open => {
+        Glass.help = "";
+        Choices.open = false;
+        if root.game-prompt-open { root.shown-prompt = root.game-prompt; }
+        root.positive-answer = false;
+        shortcuts.focus();
+    }
+    function decide-game(yes: bool) {
+        if !root.game-prompt-open { return; }
+        root.game-prompt.question = "";
+        root.answer-game(yes);
+    }
     callback update-clicked(int);
     callback update-all-clicked;
     callback downloads-refresh-requested;
+    callback news-requested(bool);
+    callback open-news(int, string);
     callback path-requested(PathSetting, string, bool);
     callback card-hover-requested(int);
     callback liquid-glass-requested(bool);
@@ -408,6 +459,9 @@ export component AppWindow inherits Window {
 
     changed collection-editor => { if !root.collection-editor { shortcuts.focus(); } }
     changed details-open => {
+        Glass.help = "";
+        Glass.menu-keys = false;
+        Glass.menu-open = false;
         shortcuts.focus();
         root.designing = false;
         if root.home && !root.details-open { root.rebuild(); }
@@ -441,6 +495,7 @@ export component AppWindow inherits Window {
         root.rebuild();
     }
     public function tray-section(home: bool) {
+        root.decide-game(false);
         root.friends-open = false;
         root.collection-editor = false;
         root.details-open = false;
@@ -468,13 +523,17 @@ export component AppWindow inherits Window {
 
     function confirm-game() {
         if root.details-open && root.designing { root.edit(Edit.design, root.selected-game.app-id, ""); }
+        else if root.details-open && root.selected-game.status == GameStatus.running { root.close-game(root.selected-game.app-id); }
         else if root.details-open { root.game-clicked(root.selected-game.app-id); }
         else if root.focused-id != 0 { root.details(root.focused-id); }
     }
 
     function move-game(action: PadAction) {
         if root.game-entries.length == 0 { return; }
-        if action == PadAction.left { root.game-index = max(0, root.game-index - 1); }
+        if root.couch && (action == PadAction.left || action == PadAction.right) {
+            root.game-index = mod(root.game-index + root.game-entries.length + (action == PadAction.left ? -1 : 1), root.game-entries.length);
+        }
+        else if action == PadAction.left { root.game-index = max(0, root.game-index - 1); }
         else if action == PadAction.right { root.game-index = min(root.game-entries.length - 1, root.game-index + 1); }
         else if action == PadAction.up && root.game-index >= root.game-columns {
             root.game-index -= root.game-columns;
@@ -485,6 +544,12 @@ export component AppWindow inherits Window {
 
     public function controller-input(action: PadAction) {
         if !root.controller-active { return; }
+        if root.game-prompt-open {
+            if action == PadAction.back { root.decide-game(false); }
+            else if action == PadAction.left || action == PadAction.right { root.positive-answer = action == PadAction.right; }
+            else if action == PadAction.confirm { root.decide-game(root.positive-answer); }
+            return;
+        }
         if action == PadAction.back {
             if root.details-open { root.details-open = false; }
             else { root.change-view(0, false); }
@@ -501,8 +566,10 @@ export component AppWindow inherits Window {
     private property <bool> restore-search;
     out property <bool> palette-open;
     public function toggle-palette() {
+        if root.game-prompt-open { return; }
         if root.palette-open { root.close-palette(); return; }
         if root.collection-editor || root.friends-open || root.details-open { return; }
+        Glass.mark(search-box.absolute-position.x + search-box.width - 42px, search-box.absolute-position.y + search-box.height / 2);
         root.restore-search = search.has-focus;
         command-input.text = "";
         root.cursor = 0;
@@ -512,7 +579,6 @@ export component AppWindow inherits Window {
     }
     function close-palette() {
         root.palette-open = false;
-        root.commands = [];
         if root.restore-search && root.library { search.focus(); }
         else { shortcuts.focus(); }
     }
@@ -531,8 +597,75 @@ export component AppWindow inherits Window {
         else if row.destination == Destination.settings { root.nav-clicked(Section.settings); }
     }
 
+    private property <int> choices-count: Choices.kind == ChoiceKind.disk ? root.storage-groups.length : Choices.items.length;
+    function choose(index: int) {
+        if !Choices.open || index < 0 || index >= root.choices-count { return; }
+        Choices.open = false;
+        if Choices.kind == ChoiceKind.disk {
+            if root.storage-index != index { root.dismiss-scan(); root.storage-index = index; }
+        } else if Choices.kind == ChoiceKind.sort {
+            root.sort-mode = index;
+            root.edit(Edit.preferences, 0, "");
+        } else if Choices.kind == ChoiceKind.hover {
+            root.card-hover-index = index;
+            root.card-hover-requested(index);
+        } else if Choices.kind == ChoiceKind.font {
+            root.font-index = index;
+            root.edit(Edit.preferences, 0, "");
+        } else {
+            root.draft-font = index;
+        }
+    }
+    changed width => { Choices.open = false; }
+    changed height => { Choices.open = false; }
+    changed active-section => { Choices.open = false; Glass.help = ""; }
+
     shortcuts := FocusScope {
         capture-key-pressed(ev) => {
+            if Choices.open {
+                if ev.text == Key.Escape || ev.text == Key.Tab { Choices.open = false; }
+                else if ev.text == Key.Return || ev.text == Key.Space { root.choose(Choices.cursor); }
+                else if ev.text == Key.Home { Choices.cursor = 0; }
+                else if ev.text == Key.End { Choices.cursor = max(0, root.choices-count - 1); }
+                else if ev.text == Key.DownArrow || ev.text == Key.UpArrow {
+                    Choices.cursor = clamp(Choices.cursor + (ev.text == Key.DownArrow ? 1 : -1), 0, max(0, root.choices-count - 1));
+                }
+                return accept;
+            }
+            if root.details-open && !root.collection-editor && !root.game-prompt-open
+                && ev.modifiers.shift && ev.text == Key.F10 {
+                Glass.menu-keys = true;
+                Glass.menu-second = false;
+                Glass.menu-open = true;
+                return accept;
+            }
+            if Glass.menu-open && !root.game-prompt-open {
+                if ev.text == Key.Escape {
+                    Glass.menu-open = false;
+                    if !Glass.menu-keys { shortcuts.focus(); }
+                } else if ev.text == Key.Tab || ev.text == Key.DownArrow || ev.text == Key.UpArrow {
+                    Glass.menu-second = Glass.menu-keys ? !Glass.menu-second : ev.text == Key.UpArrow;
+                    Glass.menu-keys = true;
+                } else if ev.text == Key.Return || ev.text == Key.Space {
+                    if !ev.repeat && root.editable {
+                        Glass.menu-open = false;
+                        if Glass.menu-second { root.designing = !root.designing; }
+                        else { root.edit(Edit.favorite, root.selected-game.app-id, ""); }
+                    }
+                }
+                return accept;
+            }
+            if ev.text == Key.Tab || ev.text == Key.LeftArrow || ev.text == Key.RightArrow || ev.text == Key.UpArrow || ev.text == Key.DownArrow || ev.text == Key.Home || ev.text == Key.End {
+                Glass.keyboard = true;
+            }
+            if root.game-prompt-open {
+                if ev.repeat { return accept; }
+                if ev.text == Key.Escape { root.decide-game(false); }
+                else if ev.text == Key.Tab { root.positive-answer = !root.positive-answer; }
+                else if ev.text == Key.LeftArrow || ev.text == Key.RightArrow { root.positive-answer = ev.text == Key.RightArrow; }
+                else if ev.text == Key.Return || ev.text == Key.Space { root.decide-game(root.positive-answer); }
+                return accept;
+            }
             if root.theme-editor {
                 if ev.text == Key.Escape { root.theme-editor = false; return accept; }
                 return reject;
@@ -874,7 +1007,6 @@ export component AppWindow inherits Window {
                 if root.editable : Action { label: "Повторить"; clicked => { root.retry-save(); } }
             }
             if root.home : HomePage {
-                friends-enabled: root.friends-enabled;
                 data: root.home-data;
                 show-hero: root.show-hero;
                 collections: root.collections;
@@ -890,6 +1022,7 @@ export component AppWindow inherits Window {
                 collection(name) => { root.browse(Scope.collection, name); }
                 create => { root.collection-dialog(Edit.create-pinned); }
                 launch(id) => { root.game-clicked(id); }
+                close-game(id) => { root.close-game(id); }
                 details(id) => { root.details(id); }
                 update(id) => { root.update-clicked(id); }
             }
@@ -897,7 +1030,7 @@ export component AppWindow inherits Window {
                 games: root.game-entries;
                 game-index: root.game-index;
                 columns: root.game-columns;
-                show-focus: shortcuts.has-focus;
+                show-focus: shortcuts.has-focus && (Glass.keyboard || root.navigating);
                 gamepad: root.navigating;
                 motion-active: !root.reduced-motion && root.window-focused && !root.minimized
                     && !root.palette-open && !root.details-open && !root.collection-editor
@@ -915,11 +1048,16 @@ export component AppWindow inherits Window {
                 sort-mode <=> root.sort-mode;
                 layout-mode: root.layout-mode;
                 set-view(mode) => { root.change-view(mode, false); }
+                step-game(delta) => {
+                    shortcuts.focus();
+                    root.move-game(delta < 0 ? PadAction.left : PadAction.right);
+                }
                 show-hero: root.show-hero;
                 rebuild => { root.rebuild(); }
                 preferences => { root.edit(Edit.preferences, 0, ""); }
                 clear => { root.filter = Filter.all; root.search-text = ""; root.rebuild(); }
                 launch(id) => { root.game-clicked(id); }
+                close-game(id) => { root.close-game(id); }
                 update(id) => { root.update-clicked(id); }
                 details(id) => { root.details(id); }
                 favorite(id) => { root.edit(Edit.favorite, id, ""); }
@@ -937,6 +1075,7 @@ export component AppWindow inherits Window {
                 stopping: root.stopping-scan;
                 editable: root.editable && !root.adding-found;
                 start => { root.start-scan(); }
+                resume => { root.restore-scan(); }
                 dismiss => { root.dismiss-scan(); }
                 accept-game(index) => { root.accept-found(index); }
                 details(id) => { root.details(id); }
@@ -970,6 +1109,15 @@ export component AppWindow inherits Window {
                 Hint { text: root.active-downloads > 0
                     ? "Прогресс из Steam обновляется каждые 10 секунд, пока открыт этот раздел."
                     : "Очередью управляет Steam. Нажмите F5 для проверки обновлений."; }
+                UpcomingUpdates {
+                    entries: root.upcoming;
+                    busy: root.news-busy;
+                    unavailable: root.news-unavailable;
+                    hint: root.news-hint;
+                    visible-rows: root.height < 520px ? 1 : root.height < 710px ? 2 : 3;
+                    refresh => { root.news-requested(true); }
+                    open(id, article) => { root.open-news(id, article); }
+                }
             }
             if root.active-section == Section.settings && root.settings-hint != "" : Hint {
                 text: root.settings-hint;
@@ -1122,19 +1270,19 @@ export component AppWindow inherits Window {
                 }
             }
         }
-        if root.details-open : Rectangle {
-            // Block outside clicks without repainting the entire library with a translucent scrim.
-            TouchArea { clicked => { root.details-open = false; } scroll-event(event) => { accept } }
-            // A rounded clip is rendered into a separate FemtoVG layer.
-            // Keep the material as a sibling below the clipped card so the
-            // backdrop samples the library, rather than that empty clip layer.
-            if Theme.material-enabled : GlassSurface {
+        details-motion := GlassMotion { open: root.details-open; }
+        if root.details-open || details-motion.phase > 0 : Rectangle {
+            if Theme.material-enabled : GlassPanel {
                 x: details-card.x; y: details-card.y;
                 width: details-card.width; height: details-card.height;
-                tint: Theme.sidebar; tint-alpha: Theme.glass-blur-supported ? 0.82 : 0.94;
-                blur-radius: 9px;
+                phase: details-motion.phase;
+                origin-x: details-motion.origin-x; origin-y: details-motion.origin-y;
             }
+            // Block outside clicks without repainting the entire library with a translucent scrim.
+            if root.details-open : TouchArea { clicked => { root.details-open = false; } scroll-event(event) => { accept } }
             details-card := GameDetails {
+                opacity: details-motion.ink;
+                visible: root.details-open || details-motion.ink > 0;
                 border-width: Theme.material-enabled ? 0px : 1px;
                 border-color: Theme.line;
                 x: (parent.width - self.width) / 2;
@@ -1160,6 +1308,7 @@ export component AppWindow inherits Window {
                 browse(target) => { root.browse-file(target); }
                 edit(action, id, value) => { root.edit(action, id, value); }
                 launch => { root.game-clicked(root.selected-game.app-id); }
+                close-game => { root.close-game(root.selected-game.app-id); }
                 steam => { root.update-clicked(root.selected-game.app-id); }
                 folder => { root.open-folder(root.selected-game.app-id); }
                 cover-folder => { root.cover-folder(); }
@@ -1171,10 +1320,18 @@ export component AppWindow inherits Window {
                 close => { root.details-open = false; }
             }
         }
-        if root.collection-editor : Rectangle {
-            background: Theme.material-enabled ? #04061055 : #040610b2;
-            TouchArea { clicked => { root.collection-editor = false; } scroll-event(event) => { accept } }
-            CollectionDialog {
+        collection-motion := GlassMotion { open: root.collection-editor; }
+        if root.collection-editor || collection-motion.phase > 0 : Rectangle {
+            background: Theme.material-enabled ? #040610.with-alpha(0.33 * collection-motion.phase) : #040610b2;
+            if Theme.material-enabled : GlassPanel {
+                width: collection-card.width; height: collection-card.height;
+                phase: collection-motion.phase;
+                origin-x: collection-motion.origin-x; origin-y: collection-motion.origin-y;
+            }
+            if root.collection-editor : TouchArea { clicked => { root.collection-editor = false; } scroll-event(event) => { accept } }
+            collection-card := CollectionDialog {
+                opacity: collection-motion.ink;
+                visible: root.collection-editor || collection-motion.ink > 0;
                 remove-name: root.collection-action == Edit.delete ? root.collection-name : "";
                 pinning: root.collection-action == Edit.create-pinned;
                 error: root.collection-error;
@@ -1188,7 +1345,10 @@ export component AppWindow inherits Window {
                 }
             }
         }
-        if root.theme-editor : ThemeEditor {
+        theme-motion := GlassMotion { open: root.theme-editor; }
+        if root.theme-editor || theme-motion.phase > 0 : ThemeEditor {
+            phase: theme-motion.phase; ink: theme-motion.ink;
+            origin-x: theme-motion.origin-x; origin-y: theme-motion.origin-y;
             x: 0px; y: 0px; width: root.width; height: root.height;
             families: root.theme-families;
             busy: root.fonts-busy;
@@ -1226,6 +1386,13 @@ export component AppWindow inherits Window {
                 scroll-event(event) => { accept }
             }
         }
+        drawer-motion := GlassMotion { open: root.friends-open; }
+        if Theme.material-enabled && drawer-motion.phase > 0 : GlassPanel {
+            width: drawer.width; height: root.height;
+            x: parent.width - self.width; y: 0px;
+            phase: drawer-motion.phase;
+            origin-x: drawer-motion.origin-x; origin-y: drawer-motion.origin-y;
+        }
         drawer := Rectangle {
             private property <float> reveal: root.friends_open ? 1 : 0;
             animate reveal { duration: Theme.reduced-motion ? 0ms : 180ms; easing: ease-out; }
@@ -1233,10 +1400,11 @@ export component AppWindow inherits Window {
                 if self.reveal == 0 { root.friends_expanded = false; }
             }
             width: root.friends_expanded ? parent.width : 380px;
-            x: parent.width - self.width * self.reveal;
+            x: parent.width - self.width * (Theme.material-enabled ? 1 : self.reveal);
+            opacity: drawer-motion.ink;
             y: 0px;
             height: parent.height;
-            visible: root.friends_open || self.reveal > 0;
+            visible: root.friends_open || drawer-motion.ink > 0;
             background: Theme.material-enabled ? transparent : Theme.panel;
             if Theme.material-enabled : GlassSurface { tint: Theme.sidebar; tint-alpha: 0.88; radius: 0px; blur-radius: 7px; }
             TouchArea { }
@@ -1288,11 +1456,19 @@ export component AppWindow inherits Window {
                 }
             }
         }
+        palette-motion := GlassMotion { open: root.palette-open; }
         Rectangle {
-            visible: root.palette-open;
-            background: Theme.material-enabled ? #0005 : #0009;
-            TouchArea { clicked => { root.close-palette(); } }
-            Rectangle {
+            visible: root.palette-open || palette-motion.phase > 0;
+            background: Theme.material-enabled ? #000000.with-alpha(0.33 * palette-motion.phase) : #0009;
+            if root.palette-open : TouchArea { clicked => { root.close-palette(); } }
+            if Theme.material-enabled : GlassPanel {
+                x: palette.x; y: palette.y; width: palette.width; height: palette.height;
+                phase: palette-motion.phase;
+                origin-x: palette-motion.origin-x; origin-y: palette-motion.origin-y;
+            }
+            palette := Rectangle {
+                opacity: palette-motion.ink;
+                visible: root.palette-open || palette-motion.ink > 0;
                 width: min(520px, parent.width - 40px);
                 height: 92px + max(1, min(7, root.commands.length)) * 34px;
                 x: (parent.width - self.width) / 2;
@@ -1336,6 +1512,116 @@ export component AppWindow inherits Window {
                     text: "↑ ↓  Выбор      Enter  Выполнить      Esc  Закрыть";
                 }
             }
+        }
+        help-layer := Rectangle {
+            private property <string> pending: Glass.help;
+            private property <string> message;
+            private property <length> anchor-x;
+            private property <length> anchor-y;
+            private property <length> half;
+            private property <bool> shown;
+            private property <float> phase: self.shown ? 1 : 0;
+            animate phase { duration: 275ms; easing: ease-in-out; enabled: !Theme.reduced-motion; }
+            changed pending => {
+                self.shown = false;
+                if self.pending != "" { dwell.restart(); }
+            }
+            dwell := Timer {
+                running: help-layer.pending != "" && !help-layer.shown;
+                interval: 530ms;
+                triggered => {
+                    help-layer.message = help-layer.pending;
+                    help-layer.anchor-x = Glass.help-x;
+                    help-layer.anchor-y = Glass.help-y;
+                    help-layer.half = Glass.help-half;
+                    help-layer.shown = true;
+                }
+            }
+            if help-layer.phase > 0 : help-box := Rectangle {
+                width: min(360px, measure.preferred-width + 28px);
+                height: max(38px, help-text.preferred-height + 18px);
+                x: clamp(help-layer.anchor-x - self.width / 2, 10px, root.width - self.width - 10px);
+                y: help-layer.anchor-y > self.height + help-layer.half + 18px
+                    ? help-layer.anchor-y - self.height - help-layer.half - 8px
+                    : help-layer.anchor-y + help-layer.half + 8px;
+                LiquidGlass {
+                    from-x: help-layer.anchor-x - help-box.x;
+                    from-y: help-layer.anchor-y - help-box.y;
+                    phase: help-layer.phase; tint: Theme.raised; surface: Theme.panel;
+                }
+                measure := Text { visible: false; text: help-layer.message; font-size: 13px; }
+                help-text := Text {
+                    text: help-layer.message; color: Theme.text; wrap: word-wrap;
+                    width: parent.width - 24px; font-size: 13px;
+                    opacity: clamp((help-layer.phase - 0.78) / 0.22, 0, 1);
+                    vertical-alignment: center;
+                }
+            }
+        }
+        choice-motion := GlassMotion {
+            open: Choices.open;
+            animate-panel: !Theme.reduced-motion;
+        }
+        if Choices.open || choice-motion.phase > 0 : choices-layer := Rectangle {
+            if Choices.open : TouchArea {
+                clicked => { Choices.open = false; }
+                scroll-event(event) => { Choices.open = false; return accept; }
+            }
+            picker := Rectangle {
+                width: min(root.width - 24px, max(Choices.kind == ChoiceKind.disk ? 314px : 188px, Choices.span));
+                private property <length> below: root.height - Choices.top - Choices.extent - 12px;
+                private property <length> above: Choices.top - 12px;
+                private property <length> desired: min(332px, 12px + root.choices-count * 40px);
+                private property <bool> up: self.below < self.desired && self.above > self.below;
+                height: min(self.desired, max(self.above, self.below));
+                x: clamp(Choices.left + (Choices.kind == ChoiceKind.sort ? Choices.span - self.width : 0px), 10px, root.width - self.width - 10px);
+                y: self.up ? Choices.top - self.height - 6px : Choices.top + Choices.extent + 6px;
+                LiquidGlass {
+                    phase: choice-motion.phase; surface: Theme.panel; tint: Theme.raised;
+                    from-x: Choices.left + Choices.span / 2 - picker.x;
+                    from-y: Choices.top + Choices.extent / 2 - picker.y;
+                    refract: Theme.transparency-allowed;
+                }
+                options := ListView {
+                    width: picker.width - 12px; height: picker.height - 12px;
+                    opacity: choice-motion.ink;
+                    visible: Choices.open;
+                    private property <int> cursor: Choices.cursor;
+                    changed cursor => { if Choices.open { self.ensure-row-visible(self.cursor, ScrollBehavior.instant); } }
+                    init => { self.ensure-row-visible(self.cursor, ScrollBehavior.instant); }
+                    for i in root.choices-count : item := Rectangle {
+                        height: 40px;
+                        accessible-role: button;
+                        accessible-label: label.text;
+                        accessible-action-default => { root.choose(i); }
+                        background: pick.has-hover ? Theme.line : Choices.cursor == i ? Theme.raised : transparent;
+                        border-radius: 9px;
+                        HorizontalLayout {
+                            padding-left: 12px; padding-right: 12px; spacing: 10px;
+                            cross-axis-alignment: center;
+                            label := Text {
+                                horizontal-stretch: 1;
+                                text: Choices.kind != ChoiceKind.disk ? Choices.items[i]
+                                    : (root.storage-groups[i].drive ? "Диск  " : "") + root.storage-groups[i].path;
+                                color: Choices.current == i ? Theme.accent : Theme.text;
+                                font-size: 13px; overflow: elide;
+                            }
+                            if Choices.kind == ChoiceKind.disk : Text {
+                                text: root.storage-groups[i].size-text; color: Theme.muted; font-size: 13px;
+                            }
+                        }
+                        pick := TouchArea { mouse-cursor: pointer; clicked => { root.choose(i); } }
+                    }
+                }
+            }
+        }
+        prompt-motion := GlassMotion { open: root.game-prompt-open; }
+        if root.game-prompt-open || prompt-motion.phase > 0 : GameActionDialog {
+            phase: prompt-motion.phase; ink: prompt-motion.ink;
+            origin-x: prompt-motion.origin-x; origin-y: prompt-motion.origin-y;
+            prompt: root.shown-prompt;
+            positive: root.positive-answer;
+            answer(yes) => { root.decide-game(yes); }
         }
     }
 }

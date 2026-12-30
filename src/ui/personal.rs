@@ -17,12 +17,14 @@ use super::{
     HomeBlock, HomeData, HomeKind, HomeNote, Scope, Section, SharedLibrary,
 };
 
+mod game_actions;
+
 enum WriteRequest {
     Changed,
     Flush(&'static str),
     AddLocal(String),
     SetDirect(u32, String),
-    Launch(u32),
+    Game(game_actions::Request),
     AddFound(usize, ruststeam::scan::Candidate),
     Check(AppearanceChange, Vec<(&'static str, String)>),
     Finish,
@@ -55,9 +57,12 @@ fn launch_game(
     shared: &SharedLibrary,
     ui: &slint::Weak<AppWindow>,
     id: u32,
+    target: Option<LocalGame>,
     dirty: &mut bool,
 ) -> Result<(), String> {
-    let target = lock_games(shared).launch_target(id)?.cloned();
+    if lock_games(shared).launch_target(id)? != target.as_ref() {
+        return Err("Способ запуска изменился. Выберите игру ещё раз.".into());
+    }
     let Some(local) = target else {
         ruststeam::steam::launch::launch(id).map_err(|e| e.to_string())?;
         let _ = ui.upgrade_in_event_loop(move |app| {
@@ -76,7 +81,7 @@ fn launch_game(
         }
         format!("Не удалось запустить игру: {err}")
     })?;
-    lock_games(shared).mark_launched(id, now());
+    lock_games(shared).mark_launched(id, now(), child.id());
     *dirty = true;
     let ui_end = ui.clone();
     let weak = std::sync::Arc::downgrade(shared);
@@ -152,6 +157,7 @@ pub(super) fn wire(
         .spawn(move || {
             let mut dirty = false;
             let mut failed = false;
+            let mut gate = game_actions::Gate::default();
             loop {
                 let request = if dirty {
                     match receive.recv_timeout(Duration::from_millis(220)) {
@@ -214,11 +220,8 @@ pub(super) fn wire(
                         confirmation = Some("Способ запуска сохранён для этой игры.");
                         false
                     }
-                    Some(WriteRequest::Launch(id)) => {
-                        if let Err(err) = launch_game(&source, &weak, id, &mut dirty) {
-                            ruststeam::log::log_error(&err);
-                            let _ = weak.upgrade_in_event_loop(move |app| app.set_status_hint(err.into()));
-                        }
+                    Some(WriteRequest::Game(request)) => {
+                        gate.handle(request, &source, &weak, &mut dirty);
                         continue;
                     }
                     Some(WriteRequest::Check(change, images)) => {
@@ -330,14 +333,7 @@ pub(super) fn wire(
         }
     });
 
-    let queue = send.clone();
-    let weak = app.as_weak();
-    app.on_game_clicked(move |id| {
-        let Some(app) = weak.upgrade() else { return };
-        if queue.send(WriteRequest::Launch(id as u32)).is_err() {
-            app.set_status_hint("Не удалось передать запрос на запуск.".into());
-        }
-    });
+    game_actions::wire(app, send.clone());
 
     let weak = app.as_weak();
     let retry = send.clone();
@@ -533,10 +529,21 @@ pub(super) fn wire(
                 app.set_note_present(profile.notes.contains_key(&id));
                 app.set_note_done(profile.completed_notes.contains(&id));
             }
-            Edit::ToggleBlock => profile.home.toggle(id as usize),
+            Edit::ToggleBlock => {
+                let row = profile
+                    .home
+                    .editor_rows(app.get_friends_enabled())
+                    .nth(id as usize);
+                if let Some((slot, _, _)) = row {
+                    profile.home.toggle(slot);
+                }
+            }
             Edit::ToggleStart => profile.home.open_on_start = !profile.home.open_on_start,
-            Edit::BlockUp => profile.home.move_by(id as usize, -1),
-            Edit::BlockDown => profile.home.move_by(id as usize, 1),
+            Edit::BlockUp | Edit::BlockDown => profile.home.move_editor_row(
+                id as usize,
+                if action == Edit::BlockUp { -1 } else { 1 },
+                app.get_friends_enabled(),
+            ),
             Edit::PinCollection => {
                 profile.home.pinned = if value.is_empty() {
                     None
@@ -724,16 +731,12 @@ fn entry(catalog: &Catalog, game: &InstalledGame) -> GameEntry {
     let mut entry = to_game_entry(game, catalog.running, catalog.now);
     if let Some(local) = catalog.local(game.app_id) {
         entry.local_path = local.path.as_str().into();
-        entry.status = if catalog.local_running.contains(&game.app_id) {
-            super::GameStatus::Running
-        } else {
-            super::GameStatus::Installed
-        };
+        entry.status = super::GameStatus::Installed;
         if local.size_on_disk == 0 {
             entry.size_text = "Вне Steam".into();
         }
     }
-    if catalog.local_running.contains(&game.app_id) {
+    if catalog.local_running.contains_key(&game.app_id) {
         entry.status = super::GameStatus::Running;
     }
     entry.streak = catalog
@@ -773,7 +776,7 @@ fn render(app: &AppWindow, catalog: &Catalog) {
             .count() as i32,
     );
     if app.get_active_section() == Section::Home {
-        app.set_home_data(home_data(catalog));
+        app.set_home_data(home_data(catalog, app.get_friends_enabled()));
     } else {
         render_library(app, catalog);
     }
@@ -826,11 +829,11 @@ fn render_library(app: &AppWindow, catalog: &Catalog) {
     app.set_game_index(index);
 }
 
-fn home_data(catalog: &Catalog) -> HomeData {
+fn home_data(catalog: &Catalog, friends: bool) -> HomeData {
     let profile = &catalog.profile;
     let mut blocks = Vec::with_capacity(profile.home.blocks().len());
     let mut visible = Vec::with_capacity(blocks.capacity());
-    for &(block, shown) in profile.home.blocks() {
+    for (_, block, shown) in profile.home.editor_rows(friends) {
         let kind = match block {
             Block::Recent => HomeKind::Recent,
             Block::Downloads => HomeKind::Downloads,

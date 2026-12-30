@@ -1,3 +1,4 @@
+import { Glass, GlassShape, LiquidGlass } from "liquid.slint";
 import { Action, Theme } from "controls.slint";
 
 export enum GameStatus { installed, updated, running, needs-update }
@@ -34,7 +35,7 @@ export component Cover inherits Rectangle {
     private property <int> key: root.large ? -root.game.app-id : root.game.app-id;
     private property <int> generation: Art.generation;
     private property <int> revision: Art.revision;
-    private property <image> pixels;
+    out property <image> pixels;
     private property <color> tint: Theme.swatch(mod(floor(root.game.app-id / 10), 6));
     init => { root.pixels = Art.lookup(root.key); }
     changed key => { root.pixels = Art.lookup(root.key); }
@@ -160,6 +161,7 @@ export component Spotlight inherits Rectangle {
     in property <int> index;
     in property <bool> editable;
     callback launch;
+    callback close-game;
     callback details;
     callback favorite;
     callback update;
@@ -172,7 +174,10 @@ export component Spotlight inherits Rectangle {
         background: @linear-gradient(90deg, #090b13f5 0%, #090b13c7 30%, #090b1330 72%, #090b130f 100%);
     }
     Rectangle { background: @linear-gradient(0deg, #07091499, #07091400 58%); }
-    TouchArea { mouse-cursor: pointer; clicked => { root.details(); } }
+    TouchArea { mouse-cursor: pointer; clicked => {
+        Glass.mark(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+        root.details();
+    } }
     VerticalLayout {
         x: 0px;
         width: root.compact ? parent.width : parent.width * 0.79;
@@ -230,9 +235,9 @@ export component Spotlight inherits Rectangle {
                 height: 40px;
                 width: 126px;
                 primary: true; liquid-material: true;
-                label: "Играть";
-                icon: @image-url("icons/play.svg");
-                clicked => { root.launch(); }
+                label: root.game.status == GameStatus.running ? "Выйти" : "Играть";
+                icon: root.game.status == GameStatus.running ? @image-url("icons/stop.svg") : @image-url("icons/play.svg");
+                clicked => { if root.game.status == GameStatus.running { root.close-game(); } else { root.launch(); } }
             }
             Star { enabled: root.editable; height: 40px; width: 40px; favorite: root.game.favorite; glass: true; liquid-material: true; clicked => { root.favorite(); } }
             Action { square: true; height: 40px; width: 40px; glass: true; liquid-material: true; icon: @image-url("icons/info.svg"); description: "Об игре"; clicked => { root.details(); } }
@@ -268,9 +273,8 @@ export component GameCard inherits Rectangle {
     in property <bool> couch;
     in property <bool> editable;
     in property <int> flame-phase;
-    in property <bool> left-edge;
-    in property <bool> right-edge;
     callback launch;
+    callback close-game;
     callback details;
     callback favorite;
     callback update;
@@ -287,21 +291,22 @@ export component GameCard inherits Rectangle {
     // Animate only a progress scalar, not the size of the list delegate.
     // Software rendering does not implement Slint transforms; geometry
     // gives every backend the same stable hit region and visual enlargement.
-    private property <bool> hover-outline: hit.has-hover && Theme.card-hover-index != 0;
+    private property <bool> hover-outline: !root.couch && hit.has-hover && Theme.card-hover-index != 0;
     private property <bool> moving: root.hover-outline && !Theme.reduced-motion;
+    changed hover-outline => { if root.hover-outline { Glass.keyboard = false; } }
     private property <float> progress: root.moving ? 1 : 0;
-    animate progress { duration: 190ms; easing: ease-out; enabled: !Theme.reduced-motion; }
-    private property <bool> floating: root.progress > 0.001;
+    animate progress { duration: 210ms; easing: ease-in-out; enabled: !Theme.reduced-motion; }
+    private property <bool> floating: root.progress > 0;
     private property <bool> tilt: root.moving && Theme.card-hover-index == 3;
     private property <float> pointer-x: root.tilt ? clamp(2 * hit.mouse-x / max(1px, root.width) - 1, -1, 1) : 0;
     private property <float> pointer-y: root.tilt ? clamp(2 * hit.mouse-y / max(1px, root.height) - 1, -1, 1) : 0;
     animate pointer-x, pointer-y { duration: 85ms; easing: ease-out; enabled: !Theme.reduced-motion; }
     private property <float> scale-extra: Theme.card-hover-index == 3 ? 0.09 : 0.065;
-    private property <length> extra-width: root.left-edge && root.right-edge ? 0px : root.width * root.scale-extra * root.progress;
-    private property <length> extra-height: root.height * root.scale-extra * root.progress;
+    private property <length> extra-width: min(24px, root.width * root.scale-extra) * root.progress;
+    private property <length> extra-height: min(16px, root.height * root.scale-extra) * root.progress;
     private property <bool> edge-glass: root.floating && Theme.card-hover-index == 2 && Theme.transparency-allowed;
     z: root.moving ? 3 : root.floating ? 1 : 0;
-    changed moving => { root.hover-changed(root.moving); }
+    changed floating => { root.hover-changed(root.floating); }
 
     accessible-role: button;
     accessible-label: "Открыть карточку " + root.game.name;
@@ -313,12 +318,13 @@ export component GameCard inherits Rectangle {
         width: root.width;
         height: root.height;
         mouse-cursor: pointer;
-        clicked => { root.details(); }
+        clicked => {
+            Glass.mark(root.absolute-position.x + root.width / 2, root.absolute-position.y + root.height / 2);
+            root.details();
+        }
         visual := Rectangle {
-            x: root.left-edge ? 0px : root.right-edge ? -root.extra-width
-                : -root.extra-width / 2 + 4px * root.pointer-x * root.progress;
-            y: -root.extra-height / 2 - (Theme.card-hover-index == 3 ? 7px : 5px) * root.progress
-                + 2px * root.pointer-y * root.progress;
+            x: -root.extra-width / 2 + 3px * root.pointer-x * root.progress;
+            y: -root.extra-height / 2 + 2px * root.pointer-y * root.progress;
             width: root.width + root.extra-width;
             height: root.height + root.extra-height;
             border-radius: 12px;
@@ -332,22 +338,11 @@ export component GameCard inherits Rectangle {
             drop-shadow-color: self.depth > 0 ? #000000.with-alpha(self.depth * 0.28) : transparent;
             drop-shadow-blur: self.depth > 0 ? 8px : 0px;
             drop-shadow-offset-y: self.depth > 0 ? 5px : 0px;
-            Cover {
+            artwork := Cover {
                 y: 0px;
-                height: visual.height - root.footer + (root.edge-glass ? 16px : 0px);
-                game: root.game;
-            }
-            if root.edge-glass : Rectangle {
-                y: visual.height - root.footer;
-                width: visual.width;
-                height: root.footer;
-                background: Theme.panel.with-alpha(0.87);
-            }
-            if root.floating && Theme.card-hover-index >= 2 && Theme.transparency-allowed : Rectangle {
-                width: visual.width;
                 height: visual.height - root.footer;
-                background: @linear-gradient(135deg + root.pointer-x * 24deg,
-                    #ffffff24, #ffffff00 55%, #ffffff00 85%, #ffffff0c);
+                large: root.couch;
+                game: root.game;
             }
             if root.game.streak > 0 : StreakBadge {
                 x: 8px; y: 10px; days: root.game.streak; phase: root.flame-phase;
@@ -373,20 +368,24 @@ export component GameCard inherits Rectangle {
                     alignment: center;
                     spacing: 3px;
                     Text { text: root.game.name; font-size: root.couch ? 21px : Theme.body-size; font-weight: 650; color: Theme.text; overflow: elide; opacity: root.reveal-title ? 0 : 1; }
-                    if root.game.status == GameStatus.installed : Text { text: root.game.size-text; color: root.edge-glass ? Theme.text : Theme.muted; font-size: root.couch ? 15px : 12px; }
-                    if root.game.status != GameStatus.installed : StatusBadge {
-                        status: root.game.status;
-                        update-requested => { root.update(); }
+                    if root.game.status == GameStatus.installed : Text { text: root.game.size-text; color: Theme.muted.mix(Theme.text, 1 - 0.85 * root.progress); font-size: root.couch ? 15px : 12px; }
+                    if root.game.status != GameStatus.installed : Rectangle {
+                        height: 24px; horizontal-stretch: 1;
+                        StatusBadge {
+                            x: 0px;
+                            status: root.game.status;
+                            update-requested => { root.update(); }
+                        }
                     }
                 }
                 Action {
                     height: root.couch ? 44px : 32px; width: self.height; square: true;
-                    icon: @image-url("icons/play.svg");
+                    icon: root.game.status == GameStatus.running ? @image-url("icons/stop.svg") : @image-url("icons/play.svg");
                     primary: hit.has-hover || self.hovered || root.highlighted;
                     icon-color: self.primary ? #101218 : Theme.accent;
-                    description: "Играть в " + root.game.name;
-                    tooltip-text: "Играть";
-                    clicked => { root.launch(); }
+                    description: (root.game.status == GameStatus.running ? "Выйти из " : "Играть в ") + root.game.name;
+                    tooltip-text: root.game.status == GameStatus.running ? "Выйти из игры" : "Играть";
+                    clicked => { if root.game.status == GameStatus.running { root.close-game(); } else { root.launch(); } }
                 }
             }
             if root.reveal-title : Rectangle {
@@ -411,18 +410,18 @@ export component GameCard inherits Rectangle {
                     vertical-alignment: bottom;
                 }
             }
-            if root.highlighted || root.hover-outline : Rectangle {
-                border-color: root.highlighted ? Theme.accent
-                    : root.edge-glass ? #f0f6ffaa : #ffffff55;
-                border-width: root.highlighted ? (root.couch ? 4px : 2px) : 1.5px;
-                border-radius: visual.border-radius;
+            if root.edge-glass : LiquidGlass {
+                shape: GlassShape.edge;
+                phase: root.progress;
+                cover: artwork.pixels;
+                footer: root.footer;
+                surface: Theme.raised;
             }
-            if root.edge-glass : Rectangle {
-                x: 9px;
-                y: 1px;
-                width: visual.width - 18px;
-                height: 1px;
-                background: @linear-gradient(90deg, #ffffff80, #ffffff12);
+            if root.highlighted || (root.floating && !root.edge-glass) || (root.hover-outline && Theme.reduced-motion) : Rectangle {
+                border-color: root.highlighted ? Theme.accent
+                    : #ffffff.with-alpha(0.32 * (Theme.reduced-motion ? 1 : root.progress));
+                border-width: root.highlighted ? (root.couch ? 4px : 2px) : 1px;
+                border-radius: visual.border-radius;
             }
         }
     }
@@ -435,6 +434,7 @@ export component GameRow inherits Rectangle {
     in property <bool> compact;
     in property <bool> editable;
     callback launch;
+    callback close-game;
     callback details;
     callback favorite;
     callback update;
@@ -445,7 +445,13 @@ export component GameRow inherits Rectangle {
         border-width: root.highlighted ? 2px : 0px;
         border-radius: 9px;
         background: hit.has-hover ? Theme.raised : Theme.panel;
-        hit := TouchArea { mouse-cursor: pointer; clicked => { root.launch(); } }
+        hit := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                Glass.mark(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                if root.game.status == GameStatus.running { root.details(); } else { root.launch(); }
+            }
+        }
         HorizontalLayout {
             cross-axis-alignment: center;
             padding-left: 10px;
@@ -470,12 +476,12 @@ export component GameRow inherits Rectangle {
             Action { square: true; width: 32px; height: 32px; tab: true; icon: @image-url("icons/info.svg"); description: "Об игре"; clicked => { root.details(); } }
             Action {
                 width: 32px; height: 32px; square: true;
-                icon: @image-url("icons/play.svg");
+                icon: root.game.status == GameStatus.running ? @image-url("icons/stop.svg") : @image-url("icons/play.svg");
                 primary: hit.has-hover || self.hovered;
                 icon-color: self.primary ? #101218 : Theme.accent;
-                description: "Играть в " + root.game.name;
-                tooltip-text: "Играть";
-                clicked => { root.launch(); }
+                description: (root.game.status == GameStatus.running ? "Выйти из " : "Играть в ") + root.game.name;
+                tooltip-text: root.game.status == GameStatus.running ? "Выйти из игры" : "Играть";
+                clicked => { if root.game.status == GameStatus.running { root.close-game(); } else { root.launch(); } }
             }
         }
     }

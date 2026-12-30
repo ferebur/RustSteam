@@ -1,3 +1,5 @@
+import { Glass, GlassShape, LiquidGlass } from "liquid.slint";
+
 export global Theme {
     in-out property <int> accent-index;
     in-out property <int> palette-index;
@@ -115,8 +117,16 @@ export component Action inherits Rectangle {
     in property <bool> liquid-material;
     in property <bool> material-blur: true;
     in property <bool> square;
+    in property <bool> flat-face;
+    public function take-focus() { keys.focus(); }
+    function invoke() {
+        Glass.help = "";
+        Glass.mark(root.absolute-position.x + root.width / 2, root.absolute-position.y + root.height / 2);
+        root.clicked();
+    }
     in property <string> description: root.label;
     in property <string> tooltip-text: root.description;
+    in property <bool> show-description;
     in property <color> icon-color: root.ink;
     out property <bool> hovered: touch.has-hover;
     out property <bool> keyboard-focused: keys.has-focus;
@@ -125,7 +135,7 @@ export component Action inherits Rectangle {
     in property <bool> active;
     in property <bool> enabled: true;
     callback clicked;
-    private property <bool> material-active: root.liquid-material && Theme.material-enabled && root.enabled
+    private property <bool> material-active: !root.flat-face && root.liquid-material && Theme.material-enabled && root.enabled
         && (!root.tab || root.active || touch.has-hover || keys.has-focus);
     private property <bool> emphasis: root.primary || root.green;
     private property <color> material-color: root.green ? #58d690 : root.primary ? Theme.accent
@@ -144,12 +154,12 @@ export component Action inherits Rectangle {
     border-color: keys.has-focus ? (root.effects-focus && (root.primary || root.green) ? #101218
         : root.green ? #c4fada : Theme.accent)
         : root.material-active ? (root.emphasis ? #ffffff70 : root.active ? Theme.accent.with-alpha(0.45) : #ffffff46)
-        : root.tab || root.primary || root.green || root.glass ? transparent : Theme.line;
+        : root.flat-face || root.tab || root.primary || root.green || root.glass ? transparent : Theme.line;
     backdrop-blur: root.material-active && root.material-blur && Theme.glass-blur-supported ? 6px : 0px;
     drop-shadow-color: root.material-active && (root.emphasis || touch.has-hover) ? #00000048 : transparent;
     drop-shadow-blur: root.material-active && (root.emphasis || touch.has-hover) ? 8px : 0px;
     drop-shadow-offset-y: root.material-active && (root.emphasis || touch.has-hover) ? 3px : 0px;
-    background: root.material-active ? (root.emphasis
+    background: root.flat-face ? transparent : root.material-active ? (root.emphasis
             ? @linear-gradient(155deg, root.material-tint.mix(#ffffff, 75%).with-alpha(0.95),
                 root.material-tint.with-alpha(0.94) 52%, root.material-tint.darker(10%).with-alpha(0.95))
             : @linear-gradient(155deg, root.material-tint.mix(#ffffff, 84%).with-alpha(0.84),
@@ -164,7 +174,19 @@ export component Action inherits Rectangle {
     accessible-role: button;
     accessible-enabled: root.enabled;
     accessible-label: root.description;
-    Tooltip { text: @markdown("\{root.square ? root.tooltip-text : ""}"); }
+    Tooltip { text: @markdown("\{!Theme.material-enabled && (root.square || root.show-description) ? root.tooltip-text : ""}"); }
+    private property <bool> help-hover: Theme.material-enabled && root.enabled && touch.has-hover
+        && (root.square || root.show-description) && root.tooltip-text != "";
+    changed help-hover => {
+        if root.help-hover {
+            Glass.help-x = root.absolute-position.x + root.width / 2;
+            Glass.help-y = root.absolute-position.y + root.height / 2;
+            Glass.help-half = root.height / 2;
+            Glass.help = root.tooltip-text;
+        } else if Glass.help == root.tooltip-text {
+            Glass.help = "";
+        }
+    }
     accessible-action-default => { if root.enabled { root.clicked(); } }
 
     if root.material-active : GlassRim {
@@ -199,14 +221,15 @@ export component Action inherits Rectangle {
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        clicked => { Glass.keyboard = false; root.invoke(); }
     }
     keys := FocusScope {
         width: 0px;
         enabled: root.enabled;
         key-pressed(event) => {
             if event.text == Key.Space || event.text == Key.Return {
-                root.clicked();
+                Glass.keyboard = true;
+                root.invoke();
                 return accept;
             }
             return reject;
@@ -295,7 +318,10 @@ export component NavItem inherits Rectangle {
             color: root.ink;
         }
     }
-    hit := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    hit := TouchArea { mouse-cursor: pointer; clicked => {
+        Glass.mark(root.absolute-position.x + root.width / 2, root.absolute-position.y + root.height / 2);
+        root.clicked();
+    } }
     keys := FocusScope {
         width: 0px;
         key-pressed(ev) => {
@@ -345,5 +371,75 @@ export component Toggle inherits Rectangle {
             if ev.text == Key.Return || ev.text == Key.Space { root.toggled(); return accept; }
             return reject;
         }
+    }
+}
+// Each instance keeps the original launch point throughout the reverse trip,
+// even if the user has since clicked a control inside the dialog.
+export component GlassMotion inherits Rectangle {
+    width: 0px; height: 0px;
+    in property <bool> open;
+    in property <bool> animate-panel: Theme.material-enabled && !Theme.reduced-motion;
+    out property <float> phase: root.open ? 1 : 0;
+    animate phase { duration: 300ms; easing: ease-in-out; enabled: root.animate-panel; }
+    out property <float> ink: clamp((root.phase - 0.76) / 0.24, 0, 1);
+    out property <length> origin-x;
+    out property <length> origin-y;
+    changed open => {
+        if root.open && root.phase < 0.01 {
+            root.origin-x = Glass.source-x;
+            root.origin-y = Glass.source-y;
+        }
+    }
+}
+
+export component GlassPanel inherits LiquidGlass {
+    in property <length> origin-x;
+    in property <length> origin-y;
+    from-x: root.origin-x - root.absolute-position.x;
+    from-y: root.origin-y - root.absolute-position.y;
+    surface: Theme.panel;
+    tint: Theme.raised;
+    refract: Theme.transparency-allowed;
+}
+
+export enum ChoiceKind { sort, disk, font, hover, system-font }
+export global Choices {
+    in-out property <bool> open;
+    in-out property <ChoiceKind> kind;
+    in-out property <[string]> items;
+    in-out property <int> current;
+    in-out property <int> cursor;
+    in-out property <length> left;
+    in-out property <length> top;
+    in-out property <length> span;
+    in-out property <length> extent;
+    public function show(kind: ChoiceKind, items: [string], current: int, x: length, y: length, w: length, h: length) {
+        Choices.kind = kind;
+        Choices.items = items;
+        Choices.current = current;
+        Choices.cursor = max(0, current);
+        Choices.left = x;
+        Choices.top = y;
+        Choices.span = w;
+        Choices.extent = h;
+        Glass.mark(x + w / 2, y + h / 2);
+        Choices.open = true;
+    }
+}
+
+export component GlassSelect inherits Action {
+    in property <[string]> model;
+    in property <int> current-index;
+    in property <ChoiceKind> kind;
+    clicked => { Choices.show(root.kind, root.model, root.current-index,
+        self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+    HorizontalLayout {
+        padding-left: 12px; padding-right: 12px;
+        cross-axis-alignment: center; spacing: 8px;
+        Text {
+            text: root.current-index >= 0 && root.current-index < root.model.length ? root.model[root.current-index] : "";
+            color: Theme.text; horizontal-stretch: 1; font-size: 13px; overflow: elide;
+        }
+        Image { width: 15px; height: 15px; source: @image-url("icons/down.svg"); colorize: Theme.muted; }
     }
 }

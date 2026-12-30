@@ -1,5 +1,7 @@
 //! Explicit, metadata-only discovery of local games. A match is a suggestion:
 //! neither scanning nor accepting a suggestion starts any executable.
+pub mod cache;
+
 use std::collections::HashSet;
 use std::fs::{self, Metadata};
 use std::io;
@@ -48,14 +50,19 @@ pub fn drives() -> io::Result<Vec<Drive>> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Fingerprint {
     size: u64,
-    modified: Option<SystemTime>,
+    modified_ns: Option<i128>,
 }
 
 impl From<&Metadata> for Fingerprint {
     fn from(info: &Metadata) -> Self {
         Self {
             size: info.len(),
-            modified: info.modified().ok(),
+            modified_ns: info.modified().ok().map(|time| {
+                match time.duration_since(SystemTime::UNIX_EPOCH) {
+                    Ok(duration) => duration.as_nanos() as i128,
+                    Err(error) => -(error.duration().as_nanos() as i128),
+                }
+            }),
         }
     }
 }
@@ -64,7 +71,7 @@ impl From<&Metadata> for Fingerprint {
 pub struct Candidate {
     pub title: String,
     pub path: PathBuf,
-    pub evidence: &'static str,
+    pub evidence: String,
     pub bytes: u64,
     fingerprint: Fingerprint,
 }
@@ -229,6 +236,21 @@ fn likely_executable(stem: &str) -> bool {
 
 fn path_key(path: &Path) -> String {
     path.to_string_lossy().replace('/', "\\").to_lowercase()
+}
+
+fn game_title(path: &Path) -> String {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    if stem.eq_ignore_ascii_case("game") {
+        path.parent()
+            .and_then(Path::file_name)
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    } else {
+        stem.trim_end_matches("-Win64-Shipping")
+            .trim_end_matches("-Win32-Shipping")
+            .to_owned()
+    }
 }
 
 #[derive(Default)]
@@ -514,25 +536,14 @@ impl<F: FnMut(Progress)> Search<'_, F> {
             if !self.known.contains(&path_key(&path)) {
                 self.report.progress.matches += 1;
             }
-            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-            let title = if stem.eq_ignore_ascii_case("game") {
-                dir.file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned()
-            } else {
-                stem.trim_end_matches("-Win64-Shipping")
-                    .trim_end_matches("-Win32-Shipping")
-                    .to_owned()
-            };
             // Individually detected subgames have their own segments.
             let own_bytes = self.report.games[before..]
                 .iter()
                 .fold(bytes, |sum, g| sum.saturating_sub(g.bytes));
             self.report.games.push(Candidate {
-                title,
+                title: game_title(&path),
                 path,
-                evidence,
+                evidence: evidence.to_owned(),
                 bytes: own_bytes,
                 fingerprint,
             });
@@ -628,6 +639,42 @@ mod tests {
         assert!(north.verify_under(&f.0).is_ok());
         fs::write(&north.path, b"changed").unwrap();
         assert!(north.verify_under(&f.0).is_err());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn saved_discoveries_survive_restart_and_exclude_imported_changed_and_missing_games() {
+        let f = Fixture::new("cached");
+        f.add(&[
+            "Игры/Север/Север.exe",
+            "Игры/Север/Север_Data/data",
+            "Игры/Восток/Game.exe",
+            "Игры/Восток/data.win",
+            "Игры/Запад/Запад.exe",
+            "Игры/Юг/Юг.exe",
+        ]);
+        let profile = f.0.join("profile.txt");
+        let games = f.scan(&[]).games;
+        assert_eq!(games.len(), 4);
+        cache::save(&profile, &f.0, &games).unwrap();
+        assert!(!profile.exists(), "no automatic library entries");
+        let restored = cache::load(&profile, &f.0, &[]).unwrap();
+        assert_eq!(restored.len(), games.len());
+        for (before, after) in games.iter().zip(&restored) {
+            assert_eq!(before.path, after.path);
+            assert_eq!(before.title, after.title);
+            assert_eq!(before.evidence, after.evidence);
+            assert_eq!(before.bytes, after.bytes);
+            assert_eq!(after.verified_path().unwrap(), after.path.to_str().unwrap());
+        }
+        fs::write(f.0.join("Игры/Запад/Запад.exe"), "changed").unwrap();
+        fs::remove_file(f.0.join("Игры/Юг/Юг.exe")).unwrap();
+        let known = [f.0.join("Игры/Север/север.EXE")];
+        let pending = cache::load(&profile, &f.0, &known).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].title, "Восток");
+        cache::save(&profile, &f.0, &[]).unwrap();
+        assert!(cache::load(&profile, &f.0, &[]).unwrap().is_empty());
     }
 
     #[test]

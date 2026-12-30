@@ -1,5 +1,5 @@
 import { ListView } from "std-widgets.slint";
-import { Theme, Action } from "controls.slint";
+import { Theme, Action, Choices, ChoiceKind } from "controls.slint";
 import { GameEntry, Spotlight, GameCard, GameRow } from "games.slint";
 
 export enum Scope { all, favorites, hidden, collection }
@@ -26,10 +26,12 @@ export component LibraryPage inherits Rectangle {
     in property <bool> motion-active;
     pure callback visible-streak([GameEntry], int, int) -> bool;
     callback set-view(int);
+    callback step-game(int);
     callback clear;
     callback rebuild;
     callback preferences;
     callback launch(int);
+    callback close-game(int);
     callback update(int);
     callback favorite(int);
     callback details(int);
@@ -37,10 +39,11 @@ export component LibraryPage inherits Rectangle {
     callback open-library;
     private property <bool> narrow: root.width < 750px;
     private property <bool> couch: root.layout-mode == 3;
-    private property <bool> grid: root.couch || root.layout-mode == 0;
+    private property <bool> grid: root.layout-mode == 0;
     // Fixed breathing room for the first row, so hover never clips its top.
     private property <length> hover-top: root.grid && Theme.card-hover-index != 0 && !Theme.reduced-motion
-        ? (root.couch ? 22px : 18px) : 0px;
+        ? 18px : 0px;
+    private property <length> gutter: root.hover-top > 0px ? (Theme.card-hover-index == 3 ? 15px : 12px) : 0px;
     private property <int> hover-row: -1;
     private property <int> hover-id: 0;
     private property <[string]> sort-names: ["По названию", "По запуску", "По размеру", "По обновлению"];
@@ -49,13 +52,14 @@ export component LibraryPage inherits Rectangle {
     // The ListView virtualizes rows. Only run one clock if a streak is in
     // the visible range (including the non-scrolling carousel).
     private property <int> cards-per-row: root.grid ? max(1, root.columns) : 1;
-    private property <length> visible-cell-width: max(1px, (list.content-width - (root.cards-per-row - 1) * Theme.gap) / root.cards-per-row);
-    private property <length> visible-row-height: root.couch ? min(max(145px, body.height), root.visible-cell-width * 0.467 + 74px + Theme.gap)
-        : root.grid ? root.visible-cell-width * 0.467 + 62px + Theme.gap : (root.layout-mode == 1 ? 72px : 46px) + Theme.row-adjust;
+    private property <length> visible-cell-width: max(1px, (list.content-width - 2 * root.gutter - (root.cards-per-row - 1) * Theme.gap) / root.cards-per-row);
+    private property <length> visible-row-height: root.grid ? root.visible-cell-width * 0.467 + 62px + Theme.gap : (root.layout-mode == 1 ? 72px : 46px) + Theme.row-adjust;
     private property <int> first-visible: max(0, floor((-list.content-y - root.hover-top) / max(1px, root.visible-row-height))) * root.cards-per-row;
     private property <int> end-visible: min(root.games.length, ceil((list.height - list.content-y - root.hover-top) / max(1px, root.visible-row-height)) * root.cards-per-row);
-    private property <bool> animate-streaks: root.motion-active && (
-        (root.show-featured && root.featured.streak > 0)
+    private property <bool> has-selection: root.game-index >= 0 && root.game-index < root.games.length;
+    private property <bool> animate-streaks: root.motion-active && (root.couch
+        ? root.has-selection && root.games[root.game-index].streak > 0
+        : (root.show-featured && root.featured.streak > 0)
         || (list.height > 0px && root.visible-streak(root.games, root.first-visible, root.end-visible)));
     private property <int> flame-phase;
     private property <int> ignite-tick;
@@ -79,7 +83,7 @@ export component LibraryPage inherits Rectangle {
     changed filter => { root.reveal(); }
     changed sort-mode => { root.reveal(); }
     function reveal() {
-        if root.game-index >= 0 && root.game-index < root.games.length {
+        if !root.couch && root.has-selection {
             list.ensure-row-visible(floor(root.game-index / max(1, root.columns)), ScrollBehavior.instant);
         }
     }
@@ -97,6 +101,7 @@ export component LibraryPage inherits Rectangle {
             count: root.feature-count;
             index: root.feature-index;
             launch => { root.launch(root.featured.app-id); }
+            close-game => { root.close-game(root.featured.app-id); }
             details => { root.details(root.featured.app-id); }
             favorite => { root.favorite(root.featured.app-id); }
             editable: root.editable;
@@ -133,30 +138,8 @@ export component LibraryPage inherits Rectangle {
                 liquid-material: true; material-blur: false;
                 label: root.width < 702px ? "" : root.sort-names[root.sort-mode];
                 square: root.width < 702px;
-                clicked => { sorter.show(); }
-                sorter := PopupWindow {
-                    x: parent.width - self.width;
-                    y: parent.height + 5px;
-                    width: 188px;
-                    height: 172px;
-                    Rectangle {
-                        background: Theme.panel;
-                        border-width: 1px; border-color: Theme.line;
-                        border-radius: 10px;
-                        VerticalLayout {
-                            padding: 8px; spacing: 4px;
-                            for name[i] in root.sort-names : Action {
-                                label: name;
-                                tab: true;
-                                active: root.sort-mode == i;
-                                clicked => {
-                                    root.sort-mode = i;
-                                    root.preferences();
-                                }
-                            }
-                        }
-                    }
-                }
+                clicked => { Choices.show(ChoiceKind.sort, root.sort-names, root.sort-mode,
+                    self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
             }
             Rectangle { width: 1px; height: 21px; background: Theme.line; }
             for name[i] in ["Сетка", "Список", "Компактный список"] : Action {
@@ -173,12 +156,49 @@ export component LibraryPage inherits Rectangle {
         body := Rectangle {
             vertical-stretch: 1;
             clip: true;
+            if root.couch && root.has-selection : Rectangle {
+                GameCard {
+                    game: root.games[root.game-index];
+                    couch: true;
+                    editable: root.editable;
+                    flame-phase: root.animate-streaks ? root.flame-phase : 0;
+                    launch => { root.launch(self.game.app-id); }
+                    close-game => { root.close-game(self.game.app-id); }
+                    favorite => { root.favorite(self.game.app-id); }
+                    details => { root.details(self.game.app-id); }
+                    update => { root.update(self.game.app-id); }
+                }
+                for side in (root.games.length > 1 ? 2 : 0) : Action {
+                    width: body.height < 250px ? 40px : 54px;
+                    height: self.width;
+                    x: side == 0 ? 12px : parent.width - self.width - 12px;
+                    y: max(44px, (parent.height - 74px - self.height) / 2);
+                    square: true;
+                    glass: true;
+                    liquid-material: true;
+                    icon: side == 0 ? @image-url("icons/left.svg") : @image-url("icons/right.svg");
+                    description: side == 0 ? "Предыдущая игра" : "Следующая игра";
+                    clicked => { root.step-game(side == 0 ? -1 : 1); }
+                }
+                if root.games.length > 1 : Rectangle {
+                    width: counter.preferred-width + 24px;
+                    height: 28px;
+                    y: parent.height - 74px - self.height - 12px;
+                    border-radius: self.height / 2;
+                    background: #0d101bcc;
+                    counter := Text {
+                        text: "\{root.game-index + 1} / \{root.games.length}";
+                        color: #f5f7ff;
+                        font-size: 14px;
+                        font-weight: 600;
+                    }
+                }
+            }
             list := ListView {
-                visible: root.games.length > 0;
-                for line in ceil(root.games.length / max(1, root.columns)) : Rectangle {
-                    private property <length> cell-width: (self.width - (root.columns - 1) * Theme.gap) / root.columns;
-                    private property <length> row-base: root.couch ? min(max(145px, body.height), self.cell-width * 0.467 + 74px + Theme.gap)
-                        : root.grid ? self.cell-width * 0.467 + 62px + Theme.gap : (root.layout-mode == 1 ? 72px : 46px) + Theme.row-adjust;
+                visible: !root.couch && root.games.length > 0;
+                for line in (root.couch ? 0 : ceil(root.games.length / max(1, root.columns))) : Rectangle {
+                    private property <length> cell-width: (self.width - 2 * root.gutter - (root.columns - 1) * Theme.gap) / root.columns;
+                    private property <length> row-base: root.grid ? self.cell-width * 0.467 + 62px + Theme.gap : (root.layout-mode == 1 ? 72px : 46px) + Theme.row-adjust;
                     height: self.row-base + (line == 0 ? root.hover-top : 0px);
                     z: root.hover-row == line ? 3 : 0;
                     if !root.grid : GameRow {
@@ -188,6 +208,7 @@ export component LibraryPage inherits Rectangle {
                         flame-phase: root.animate-streaks ? root.flame-phase : 0;
                         editable: root.editable;
                         launch => { root.launch(self.game.app-id); }
+                        close-game => { root.close-game(self.game.app-id); }
                         favorite => { root.favorite(self.game.app-id); }
                         details => { root.details(self.game.app-id); }
                         update => { root.update(self.game.app-id); }
@@ -195,15 +216,12 @@ export component LibraryPage inherits Rectangle {
                     for column in (root.grid ? min(root.columns, max(0, root.games.length - line * root.columns)) : 0) : GameCard {
                         game: root.games[line * root.columns + column];
                         highlighted: root.show-focus && root.game-index == line * root.columns + column;
-                        couch: root.couch;
                         flame-phase: root.animate-streaks ? root.flame-phase : 0;
                         editable: root.editable;
-                        x: column * (parent.cell-width + Theme.gap);
+                        x: root.gutter + column * (parent.cell-width + Theme.gap);
                         y: line == 0 ? root.hover-top : 0px;
                         width: parent.cell-width;
                         height: parent.row-base - Theme.gap;
-                        left-edge: column == 0;
-                        right-edge: column == root.columns - 1;
                         hover-changed(active) => {
                             if active {
                                 root.hover-row = line;
@@ -214,6 +232,7 @@ export component LibraryPage inherits Rectangle {
                             }
                         }
                         launch => { root.launch(self.game.app-id); }
+                        close-game => { root.close-game(self.game.app-id); }
                         favorite => { root.favorite(self.game.app-id); }
                         details => { root.details(self.game.app-id); }
                         update => { root.update(self.game.app-id); }

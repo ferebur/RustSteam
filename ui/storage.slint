@@ -1,5 +1,6 @@
 import { LineEdit, ListView } from "std-widgets.slint";
-import { Theme, Action } from "controls.slint";
+import { Theme, Action, Choices, ChoiceKind } from "controls.slint";
+import { Glass, GlassShape, LiquidGlass } from "liquid.slint";
 import { Cover } from "games.slint";
 
 export struct FoundGame {
@@ -179,16 +180,38 @@ export component StoragePage inherits Rectangle {
     in-out property <int> choice;
     callback details(int);
     callback start();
+    callback resume();
     callback dismiss();
     callback accept-game(int);
     private property <int> selected: min(root.choice, root.groups.length - 1);
     private property <StorageGroup> group: root.groups[root.selected];
     private property <bool> compact: root.height < 370px;
-    private property <bool> review: root.found.length > 0;
+    private property <bool> collapsed;
+    private property <bool> review: root.found.length > 0 && !root.collapsed;
     private property <string> context: root.group.path;
     private property <int> key-tip: -1;
     private property <bool> key-ready;
+    private property <int> hovered-index: -1;
+    private property <int> displayed-index: -1;
+    private property <length> next-x;
+    private property <length> next-y;
+    function preview(index: int, ax: length, ay: length) {
+        root.hovered-index = index;
+        root.next-x = ax;
+        root.next-y = ay;
+        if root.bubble-opacity <= 0 || root.displayed-index == index {
+            root.promote();
+        }
+    }
+    function promote() {
+        if root.hovered-index < 0 || root.hovered-index >= root.group.items.length { return; }
+        root.displayed-index = root.hovered-index;
+        root.tip = root.group.items[root.hovered-index];
+        root.anchor-x = root.next-x;
+        root.anchor-y = root.next-y;
+    }
     function cancel-preview() {
+        root.hovered-index = -1;
         root.held = -1;
         root.key-tip = -1;
         root.key-ready = false;
@@ -204,9 +227,21 @@ export component StoragePage inherits Rectangle {
     private property <StorageItem> tip;
     private property <length> anchor-x;
     private property <length> anchor-y;
-    private property <float> bubble-opacity: root.key-ready || (root.held >= 0 && root.long-press) ? 1 : 0;
-    animate bubble-opacity { duration: 140ms; easing: ease-out; enabled: !Theme.reduced-motion; }
-    changed selected => { root.cancel-preview(); }
+    private property <bool> previewing: root.key-ready || (root.held >= 0 && root.long-press)
+        || (root.hovered-index >= 0 && root.hovered-index == root.displayed-index);
+    private property <float> bubble-opacity: root.previewing ? 1 : 0;
+    animate bubble-opacity {
+        duration: root.previewing ? 510ms : root.hovered-index >= 0 ? 155ms : 350ms;
+        easing: ease-in-out; enabled: !Theme.reduced-motion;
+    }
+    changed bubble-opacity => {
+        if root.bubble-opacity <= 0 && root.hovered-index >= 0 { root.promote(); }
+    }
+    changed selected => {
+        root.cancel-preview();
+        root.collapsed = false;
+        root.resume();
+    }
     changed review => { root.cancel-preview(); }
     vertical-stretch: 1;
     Timer {
@@ -253,7 +288,8 @@ export component StoragePage inherits Rectangle {
                         horizontal-stretch: 1;
                         background: self.hovered ? Theme.line : Theme.canvas;
                         label: "Выбрать диск или библиотеку, \{root.group.path}";
-                        clicked => { chooser.show(); }
+                        clicked => { Choices.show(ChoiceKind.disk, [], root.selected,
+                            self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
                         HorizontalLayout {
                             cross-axis-alignment: center;
                             padding-left: 12px;
@@ -269,59 +305,25 @@ export component StoragePage inherits Rectangle {
                             }
                             Path { width: 12px; height: 7px; stroke: Theme.muted; stroke-width: 1.5px; commands: "M0 0 L5 5 L10 0"; }
                         }
-                        chooser := PopupWindow {
-                            x: 0px;
-                            y: 40px;
-                            width: min(root.width - 32px, max(314px, parent.width));
-                            height: min(root.groups.length * 42px + 12px, root.height - 66px);
-                            Rectangle {
-                                background: Theme.raised;
-                                border-radius: 8px;
-                                border-width: 1px;
-                                border-color: Theme.line;
-                                ListView {
-                                    width: parent.width - 12px;
-                                    height: parent.height - 12px;
-                                    for library[i] in root.groups : StorageButton {
-                                        height: 42px;
-                                        selected: root.selected == i;
-                                        label: library.drive ? "Диск  \{library.path}" : library.path;
-                                        clicked => {
-                                            if root.choice != i {
-                                                root.dismiss();
-                                                root.choice = i;
-                                                if library.items.length > 0 { games.ensure-row-visible(0, ScrollBehavior.instant); }
-                                            }
-                                        }
-                                        HorizontalLayout {
-                                            padding-left: 12px;
-                                            padding-right: 12px;
-                                            cross-axis-alignment: center;
-                                            spacing: 8px;
-                                            Text {
-                                                text: library.drive ? "Диск  \{library.path}" : library.path;
-                                                color: root.selected == i ? Theme.accent : Theme.text;
-                                                overflow: elide;
-                                                horizontal-stretch: 1;
-                                                font-size: 13px;
-                                            }
-                                            Text { text: library.size-text; color: Theme.muted; font-size: 13px; }
-                                        }
-                                    }
-                                }
-                            }
+                    }
+                    if root.found.length > 0 && root.collapsed : Action {
+                        label: "Найденные (" + root.found.length + ")";
+                        clicked => {
+                            root.collapsed = false;
+                            games.ensure-row-visible(0, ScrollBehavior.instant);
                         }
                     }
                     if root.group.scannable && !root.review : Action {
-                        label: root.stopping ? "Остановка…" : root.scanning ? "Отменить поиск" : "Сканировать диск на наличие игр";
+                        label: root.stopping ? "Остановка…" : root.scanning ? "Отменить поиск"
+                            : root.found.length > 0 ? "Повторить поиск" : "Сканировать диск на наличие игр";
                         primary: !root.scanning;
                         enabled: !root.stopping && (root.scanning || root.editable);
-                        clicked => { if root.scanning { root.dismiss(); } else { root.start(); } }
+                        clicked => { if root.scanning { root.dismiss(); } else { root.collapsed = false; root.start(); } }
                     }
                     if root.review : Action {
                         label: "Вернуться к диску";
                         clicked => {
-                            root.dismiss();
+                            root.collapsed = true;
                             if root.group.items.length > 0 { games.ensure-row-visible(0, ScrollBehavior.instant); }
                         }
                     }
@@ -353,7 +355,7 @@ export component StoragePage inherits Rectangle {
                     }
                     if root.group.size-text != "—" && (root.width >= 760px || root.total == root.group.size-text) : Text {
                         text: bar.enlarged ? (root.width < 760px ? "Малые доли увеличены" : "Малые доли увеличены · Выбор ← →")
-                            : root.width < 760px ? "Удерживайте сегмент" : "Удерживайте сегмент, чтобы увидеть игру";
+                            : root.width < 760px ? "Наведите на сегмент" : "Наведите на сегмент, чтобы увидеть игру";
                         color: Theme.muted; font-size: 13px;
                     }
                 }
@@ -424,7 +426,8 @@ export component StoragePage inherits Rectangle {
                                     if self.focused {
                                         self.ensure-visible(ScrollBehavior.instant);
                                         root.anchor-x = self.absolute-position.x - root.absolute-position.x + self.width / 2;
-                                        root.anchor-y = self.absolute-position.y - root.absolute-position.y + self.height;
+                                        root.anchor-y = self.absolute-position.y - root.absolute-position.y + 3px;
+                                        root.displayed-index = i;
                                         root.tip = item;
                                         root.key-ready = true;
                                     }
@@ -444,6 +447,17 @@ export component StoragePage inherits Rectangle {
                                 hit := TouchArea {
                                     mouse-cursor: pointer;
                                     private property <int> down-id;
+                                    private property <bool> inside: self.mouse-x >= 0px && self.mouse-x < self.width
+                                        && self.mouse-y >= 0px && self.mouse-y < self.height;
+                                    changed has-hover => {
+                                        if self.has-hover && self.inside && root.held < 0 && !self.pressed {
+                                            if root.key-tip >= 0 { root.cancel-preview(); }
+                                            root.preview(i, self.absolute-position.x - root.absolute-position.x + clamp(self.mouse-x, 0px, self.width),
+                                                self.absolute-position.y - root.absolute-position.y + 3px);
+                                        } else if root.hovered-index == i {
+                                            root.hovered-index = -1;
+                                        }
+                                    }
                                     pointer-event(event) => {
                                         if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
                                             root.cancel-preview();
@@ -456,20 +470,29 @@ export component StoragePage inherits Rectangle {
                                                 bar.focus();
                                             }
                                             root.anchor-x = self.absolute-position.x - root.absolute-position.x + self.mouse-x;
-                                            root.anchor-y = self.absolute-position.y - root.absolute-position.y + self.height;
+                                            root.anchor-y = self.absolute-position.y - root.absolute-position.y + 3px;
+                                            root.displayed-index = i;
+                                            root.preview(i, root.anchor-x, root.anchor-y);
                                         }
                                         if event.kind == PointerEventKind.up { root.held = -1; }
                                         if event.kind == PointerEventKind.cancel { root.cancel-preview(); }
                                     }
                                     moved => {
                                         if root.key-tip >= 0 { root.cancel-preview(); }
-                                        if root.held == i && (self.mouse-x < 0px || self.mouse-x >= self.width
-                                                || self.mouse-y < 0px || self.mouse-y >= self.height) {
+                                        if self.has-hover && self.inside && !self.pressed && root.held < 0 && root.hovered-index != i {
+                                            root.preview(i, self.absolute-position.x - root.absolute-position.x + self.mouse-x,
+                                                self.absolute-position.y - root.absolute-position.y + 3px);
+                                        }
+                                        if (root.held == i || root.hovered-index == i) && !self.inside {
                                             root.cancel-preview();
                                         }
                                     }
                                     clicked => {
-                                        if !root.long-press && self.down-id == item.app-id { root.details(item.app-id); }
+                                        if !root.long-press && self.down-id == item.app-id {
+                                            Glass.mark(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                                            root.cancel-preview();
+                                            root.details(item.app-id);
+                                        }
                                     }
                                 }
                             }
@@ -522,6 +545,8 @@ export component StoragePage inherits Rectangle {
             }
         }
         games := ListView {
+            private property <int> selection: root.selected;
+            changed selection => { if root.group.items.length > 0 { self.ensure-row-visible(0, ScrollBehavior.instant); } }
             for i in (root.review ? root.found.length : root.group.items.length) : Rectangle {
                 height: root.review ? 70px : 48px;
                 if root.review : FoundRow {
@@ -532,39 +557,55 @@ export component StoragePage inherits Rectangle {
                 if !root.review : StorageRow {
                     rank: root.sort-mode == 0 ? i : root.sort-mode == 1 ? root.group.items.length - 1 - i : root.group.alphabetical[i];
                     game: root.group.items[self.rank];
-                    clicked => { root.details(self.game.app-id); }
+                    clicked => {
+                        Glass.mark(self.absolute-position.x + self.width / 2, self.absolute-position.y + self.height / 2);
+                        root.details(self.game.app-id);
+                    }
                 }
             }
         }
     }
-    if root.bubble-opacity > 0 : Rectangle {
+    if root.bubble-opacity > 0 : tip-card := Rectangle {
         width: min(294px, root.width);
-        height: 82px;
+        height: clamp(root.absolute-position.y + root.anchor-y - 26px, 100px, 146px);
         x: clamp(root.anchor-x - self.width / 2, 0px, root.width - self.width);
-        y: min(root.height - self.height, root.anchor-y + 6px + 6px * (1 - root.bubble-opacity));
-        opacity: root.bubble-opacity;
-        background: Theme.raised;
-        border-radius: 9px;
-        border-color: Theme.line;
-        border-width: 1px;
-        drop-shadow-blur: 12px;
-        drop-shadow-color: #0000005e;
-        drop-shadow-offset-y: 3px;
-        HorizontalLayout {
-            padding: 9px;
-            spacing: 12px;
-            cross-axis-alignment: center;
-            Cover {
-                width: 48px;
-                height: 64px;
-                border-radius: 5px;
-                game: { app-id: root.tip.app-id, name: root.tip.name, initials: root.tip.initials };
+        y: root.anchor-y - self.height - 14px;
+        private property <color> accent: Usage.tint(root.displayed-index);
+        LiquidGlass {
+            shape: GlassShape.storage;
+            phase: root.bubble-opacity;
+            from-x: root.anchor-x - tip-card.x; from-y: tip-card.height + 14px;
+            tint: tip-card.accent;
+            surface: Theme.panel.mix(tip-card.accent, 94%);
+            refract: Theme.transparency-allowed;
+        }
+        Rectangle {
+            opacity: clamp((root.bubble-opacity - 0.77) / 0.23, 0, 1);
+            Rectangle {
+                x: 6px; y: 6px;
+                width: parent.width - 12px;
+                height: parent.height - 56px;
+                border-radius: 11px; clip: true;
+                Cover { game: { app-id: root.tip.app-id, name: root.tip.name, initials: root.tip.initials }; }
             }
             VerticalLayout {
-                alignment: center;
-                spacing: 5px;
-                Text { text: root.tip.name; color: Theme.text; font-size: 15px; font-weight: 600; overflow: elide; }
-                Text { text: "\{root.tip.size-text}  ·  \{Usage.percent(root.tip.share)}"; color: Theme.muted; font-size: 13px; }
+                height: 40px; y: parent.height - 46px;
+                padding-left: 12px; padding-right: 12px;
+                HorizontalLayout {
+                    spacing: 6px; cross-axis-alignment: center;
+                    Rectangle { width: 7px; height: 7px; border-radius: 4px; background: tip-card.accent; }
+                    Text {
+                        text: root.tip.name; color: Theme.text;
+                        font-size: root.tip.name.character-count > 29 ? 11px : 13px;
+                        font-weight: 650; overflow: elide; horizontal-stretch: 1;
+                    }
+                    Text { text: Usage.percent(root.tip.share); color: tip-card.accent; font-weight: 700; font-size: 12px; }
+                }
+                HorizontalLayout {
+                    cross-axis-alignment: center;
+                    Text { text: "Занято на диске"; color: Theme.muted; font-size: 11px; horizontal-stretch: 1; }
+                    Text { text: root.tip.size-text; color: Theme.text; font-size: 12px; font-weight: 650; }
+                }
             }
         }
     }

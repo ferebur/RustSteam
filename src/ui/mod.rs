@@ -15,6 +15,8 @@ mod fonts;
 mod friends;
 #[cfg(test)]
 mod headless;
+mod liquid;
+mod news;
 mod personal;
 mod scanning;
 mod storage;
@@ -79,6 +81,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     let app = AppWindow::new()?;
     app.set_glass_blur_supported(gpu);
     app.set_qa_profile(cfg!(feature = "qa-profile"));
+    liquid::wire(&app);
     controller::wire(&app);
     dialog::wire(&app);
     friends::wire(&app);
@@ -103,6 +106,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
     )?;
     covers::wire(&app, &all_games)?;
     wire_commands(&app, &all_games);
+    news::wire(&app, &all_games);
 
     // Re-selecting a tab also requests a fresh snapshot, without idle polling.
     {
@@ -124,7 +128,10 @@ pub fn run() -> Result<(), slint::PlatformError> {
                 Section::Home | Section::Library | Section::Storage if !app.get_library_busy() => {
                     refresh_library(&app_weak, &all_games, &settings, LibraryAction::Refresh);
                 }
-                Section::Downloads => refresh_downloads(&app, &settings, &all_games),
+                Section::Downloads => {
+                    refresh_downloads(&app, &settings, &all_games);
+                    app.invoke_news_requested(false);
+                }
                 _ => {}
             }
         });
@@ -507,7 +514,11 @@ fn sync_settings(
                         personal::show_location(&app, &path);
                         let mut catalog = lock_games(&all_games);
                         catalog.profile_file = Some(path);
-                        personal::initialize(&app, &mut catalog, profile)
+                        personal::initialize(&app, &mut catalog, profile);
+                        drop(catalog);
+                        if app.get_active_section() == Section::Storage {
+                            app.invoke_restore_scan();
+                        }
                     }
                     Err(err) => app.set_profile_error(
                         format!("Профиль не прочитан. Изменения отключены: {err}").into(),
@@ -860,6 +871,7 @@ fn refresh_library(
                     app.set_library_hint(message.into());
                 }
             }
+            app.invoke_news_requested(false);
         });
     });
 }

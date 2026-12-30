@@ -8,6 +8,9 @@ fn dice_interaction_timing() {
     let (sender, events) = channel();
     platform::set_platform(Box::new(TestPlatform(window.clone(), Proxy(sender)))).unwrap();
     let app = AppWindow::new().unwrap();
+    liquid::wire(&app);
+    app.set_liquid_glass(true);
+    app.set_card_hover_index(2);
     let profile = std::env::temp_dir().join(format!("ruststeam-dice-{}.ini", std::process::id()));
     let shared = SharedLibrary::default();
     let writer = personal::wire(&app, &shared, profile).unwrap();
@@ -80,9 +83,14 @@ fn dice_interaction_timing() {
             paint();
             moved.push(at.elapsed().as_secs_f64() * 1000.);
         }
-        std::thread::sleep(Duration::from_millis(140));
-        paint();
+        // Pump the event loop while the panel, hover and delayed tooltip
+        // settle. A single sleep skips the first render of newly visible items.
+        for _ in 0..55 {
+            std::thread::sleep(Duration::from_millis(16));
+            paint();
+        }
         for _ in 0..3 {
+            std::thread::sleep(Duration::from_millis(16));
             if paint() {
                 idle_redraws += 1;
             }
@@ -90,7 +98,10 @@ fn dice_interaction_timing() {
         key(&window, Key::Escape);
         assert!(!app.get_details_open());
         paint();
+        std::thread::sleep(Duration::from_millis(340));
+        paint();
     }
+    assert!(idle_redraws <= 3, "idle dice frames: {idle_redraws}");
     opened.sort_by(f64::total_cmp);
     moved.sort_by(f64::total_cmp);
     println!("dice: click + first paint median {:.2} ms, range {:.2}..{:.2}; hover median {:.2} ms, p90 {:.2}; idle redraws {idle_redraws}/27", opened[4],opened[0],opened[8],moved[moved.len()/2],moved[moved.len()*9/10]);
@@ -106,6 +117,9 @@ fn details_continuous_timing() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
     platform::set_platform(Box::new(TestPlatform(window.clone(), Proxy(sender)))).unwrap();
     let app = AppWindow::new().unwrap();
+    liquid::wire(&app);
+    app.set_liquid_glass(true);
+    app.set_card_hover_index(2);
     let shared = SharedLibrary::default();
     let profile =
         std::env::temp_dir().join(format!("ruststeam-details-{}.txt", std::process::id()));

@@ -61,6 +61,26 @@ impl HomeLayout {
         &self.blocks
     }
 
+    /// Filter before layout. Keep each original slot so editing a row still
+    /// targets the right block even when the Friends feature is disabled.
+    pub fn editor_rows(&self, friends: bool) -> impl Iterator<Item = (usize, Block, bool)> + '_ {
+        self.blocks
+            .iter()
+            .enumerate()
+            .filter(move |(_, (kind, _))| friends || *kind != Block::Friends)
+            .map(|(slot, &(kind, shown))| (slot, kind, shown))
+    }
+
+    pub fn move_editor_row(&mut self, row: usize, delta: isize, friends: bool) {
+        let Some(other) = row.checked_add_signed(delta) else {
+            return;
+        };
+        let slot = |i| self.editor_rows(friends).nth(i).map(|(slot, _, _)| slot);
+        if let (Some(a), Some(b)) = (slot(row), slot(other)) {
+            self.blocks.swap(a, b);
+        }
+    }
+
     /// Toggle a block in the editor, ignoring stale or invalid row indices.
     pub fn toggle(&mut self, index: usize) {
         if let Some((_, shown)) = self.blocks.get_mut(index) {
@@ -258,6 +278,34 @@ mod tests {
         assert_eq!(layout.blocks()[1], (Block::Recent, false));
         layout.toggle(1);
         assert_eq!(layout.blocks()[1], (Block::Recent, true));
+    }
+
+    #[test]
+    fn disabled_friends_take_no_row_and_keep_their_slot_on_reorder() {
+        let mut layout = HomeLayout::default();
+        layout.toggle(2);
+        assert_eq!(
+            layout
+                .editor_rows(false)
+                .map(|(_, b, _)| b)
+                .collect::<Vec<_>>(),
+            [
+                Block::Recent,
+                Block::Downloads,
+                Block::Notes,
+                Block::Collection
+            ]
+        );
+        layout.move_editor_row(2, -1, false);
+        assert_eq!(layout.blocks()[1], (Block::Notes, true));
+        assert_eq!(layout.blocks()[2], (Block::Friends, false));
+        assert_eq!(layout.blocks()[3], (Block::Downloads, true));
+        layout.move_editor_row(1, 1, false);
+        assert_eq!(
+            layout.editor_rows(true).nth(2),
+            Some((2, Block::Friends, false))
+        );
+        assert_eq!(layout.blocks()[3], (Block::Notes, true));
     }
 
     #[test]

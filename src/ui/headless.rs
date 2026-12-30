@@ -256,7 +256,7 @@ fn hover_frame(window: &MinimalSoftwareWindow, x: f32, y: f32) -> SharedPixelBuf
         position: LogicalPosition::new(x, y),
     });
     draw(window);
-    std::thread::sleep(Duration::from_millis(235));
+    std::thread::sleep(Duration::from_millis(335));
     draw(window)
 }
 
@@ -300,6 +300,7 @@ fn capture_hover(frame: &SharedPixelBuffer<Rgb8Pixel>, name: &str) {
 // same headless platform after the existing library regression scenario.
 fn card_hover_keeps_clicks_and_neighbours_stable(window: &MinimalSoftwareWindow) {
     let app = AppWindow::new().unwrap();
+    liquid::wire(&app);
     let demos = (1..=24)
         .map(|id| GameEntry {
             name: match id {
@@ -705,12 +706,52 @@ fn card_hover_keeps_clicks_and_neighbours_stable(window: &MinimalSoftwareWindow)
     app.hide().unwrap();
 }
 
+fn exercise_game_prompt(app: &AppWindow, window: &MinimalSoftwareWindow, events: &Receiver<Event>) {
+    // Use the real queue for cancellation only. An accidentally repeated
+    // click cannot replace a pending game's identity or trigger a second URL.
+    app.invoke_game_clicked(3);
+    app.invoke_game_clicked(1);
+    while !app.get_game_prompt_open() {
+        events.recv_timeout(Duration::from_secs(5)).unwrap()();
+    }
+    let prompt = app.get_game_prompt();
+    assert_eq!(prompt.question, "Открывать Steam?");
+    assert_eq!(prompt.game, "Север");
+    draw(window);
+    key(window, Key::Escape);
+    while app.get_game_action_busy() {
+        events.recv_timeout(Duration::from_secs(5)).unwrap()();
+    }
+    assert!(!app.get_game_prompt_open());
+    assert_eq!(app.get_expected_launch(), 0);
+
+    // Capture all positive answers locally: this test must never open Steam.
+    let (send, answers) = channel();
+    app.on_answer_game(move |yes| send.send(yes).unwrap());
+    app.set_game_prompt(prompt.clone());
+    draw(window);
+    key(window, Key::Return);
+    assert!(!answers.try_recv().unwrap());
+    app.set_game_prompt(prompt.clone());
+    draw(window);
+    key(window, Key::RightArrow);
+    key(window, Key::Return);
+    assert!(answers.try_recv().unwrap());
+    app.set_game_prompt(prompt);
+    draw(window);
+    click(window, 60., 190.);
+    assert!(!answers.try_recv().unwrap());
+    assert_eq!(app.get_scope(), Scope::All);
+    assert!(!app.get_game_prompt_open());
+}
+
 #[test]
 fn library_clicks_keyboard_and_saved_profile() {
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     let (sender, events) = channel();
     platform::set_platform(Box::new(TestPlatform(window.clone(), Proxy(sender)))).unwrap();
     let app = AppWindow::new().unwrap();
+    liquid::wire(&app);
     let folder = std::env::temp_dir().join(format!(
         "ruststeam-ui-{}-{}",
         std::process::id(),
@@ -752,6 +793,7 @@ fn library_clicks_keyboard_and_saved_profile() {
     window.dispatch_event(WindowEvent::WindowActiveChanged(true));
     draw(&window);
     assert_eq!(app.get_featured_game().name, "Север");
+    exercise_game_prompt(&app, &window, &events);
     capture(&window, "spotlight-library-1220");
     window.set_size(PhysicalSize::new(780, 540));
     draw(&window);
@@ -1125,7 +1167,30 @@ fn library_clicks_keyboard_and_saved_profile() {
     app.invoke_edit(Edit::Design, 1, "".into());
     assert_eq!(lock_games(&shared).game(1).unwrap().name, "Alpha");
     draw(&window);
-    click(&window, 347., 110.);
+    // The overflow menu is anchored beside the unchanged close button.
+    click(&window, 872., 110.);
+    draw(&window);
+    assert!(app.global::<Glass>().get_menu_open());
+    key(&window, Key::Escape);
+    assert!(!app.global::<Glass>().get_menu_open());
+    assert!(app.get_details_open());
+    window.dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Shift.into(),
+    });
+    key(&window, Key::F10);
+    window.dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Shift.into(),
+    });
+    assert!(app.global::<Glass>().get_menu_open());
+    key(&window, Key::DownArrow);
+    assert!(app.global::<Glass>().get_menu_second());
+    key(&window, Key::Escape);
+    assert!(!app.global::<Glass>().get_menu_open());
+    click(&window, 872., 110.);
+    draw(&window);
+    std::thread::sleep(Duration::from_millis(340));
+    draw(&window);
+    click(&window, 742., 160.);
     draw(&window);
     assert!(app.get_designing());
     app.on_game_clicked(|_| panic!("Enter in the editor must not launch a game"));
@@ -1348,6 +1413,7 @@ fn storage_workflow(window: &MinimalSoftwareWindow, events: &Receiver<Event>) {
     let shared = SharedLibrary::default();
     let app = AppWindow::new().unwrap();
     let writer = personal::wire(&app, &shared, profile.clone()).unwrap();
+    liquid::wire(&app);
     app.on_game_clicked(|_| panic!("storage must never launch a game"));
     app.global::<Art>().on_lookup(|id| {
         if id != 1 {
@@ -1426,7 +1492,15 @@ fn storage_workflow(window: &MinimalSoftwareWindow, events: &Receiver<Event>) {
     let button = PointerEventButton::Left;
     for x in [270., 1160.] {
         let position = LogicalPosition::new(x, y as f32);
-        let before = hover_frame(window, x, y as f32);
+        hover_frame(window, x, y as f32);
+        std::thread::sleep(Duration::from_millis(220));
+        let before = draw(window);
+        let preview_x = if x < 500. { 320 } else { 1100 };
+        assert_ne!(
+            pixel(&base, preview_x, y - 102),
+            pixel(&before, preview_x, y - 102),
+            "hover alone should reveal a preview"
+        );
         window.dispatch_event(WindowEvent::PointerPressed { position, button });
         draw(window);
         std::thread::sleep(Duration::from_millis(390));
@@ -1441,14 +1515,14 @@ fn storage_workflow(window: &MinimalSoftwareWindow, events: &Receiver<Event>) {
                 "storage-right"
             },
         );
-        let changed = (y + 24..y + 98)
+        let changed = (y - 148..y - 24)
             .flat_map(|row| (240..1190).map(move |col| (row, col)))
-            .filter(|&(row, col)| pixel(&before, col, row) != pixel(&tip, col, row))
+            .filter(|&(row, col)| pixel(&base, col, row) != pixel(&tip, col, row))
             .count();
         assert!(changed > 5000, "missing long-press preview: {changed}");
         if x < 500. {
             assert_eq!(
-                pixel(&tip, 266, y + 52),
+                pixel(&tip, 320, y - 102),
                 [18, 142, 255],
                 "preview must display cover art"
             );
@@ -1456,10 +1530,12 @@ fn storage_workflow(window: &MinimalSoftwareWindow, events: &Receiver<Event>) {
         window.dispatch_event(WindowEvent::PointerReleased { position, button });
         draw(window);
         assert!(received.try_recv().is_err(), "a hold also opened details");
-        let after = hover_frame(window, x, y as f32);
+        hover_frame(window, 100., 50.);
+        std::thread::sleep(Duration::from_millis(60));
+        let after = draw(window);
         assert_eq!(
-            pixel(&after, x as usize, y + 43),
-            pixel(&before, x as usize, y + 43)
+            pixel(&after, preview_x, y - 102),
+            pixel(&base, preview_x, y - 102)
         );
     }
     // Moving away from the pressed segment must cancel the preview even
@@ -1472,7 +1548,7 @@ fn storage_workflow(window: &MinimalSoftwareWindow, events: &Receiver<Event>) {
     std::thread::sleep(Duration::from_millis(395));
     draw(window);
     let cancelled = hover_frame(window, away.x, away.y);
-    assert_eq!(pixel(&base, 266, y + 52), pixel(&cancelled, 266, y + 52));
+    assert_eq!(pixel(&base, 320, y - 102), pixel(&cancelled, 320, y - 102));
     window.dispatch_event(WindowEvent::PointerReleased {
         position: away,
         button,
@@ -1588,6 +1664,23 @@ fn storage_workflow(window: &MinimalSoftwareWindow, events: &Receiver<Event>) {
     assert_eq!(app.get_found_games().row_count(), 1);
     assert!(lock_games(&shared).profile.local_games.is_empty());
     assert_eq!(app.get_found_games().row_data(0).unwrap().evidence, "Godot");
+    // Lose the entire in-memory review, then reload the saved snapshot.
+    // It must not implicitly add anything or start a second drive scan.
+    app.invoke_dismiss_scan();
+    assert_eq!(app.get_found_games().row_count(), 0);
+    app.invoke_restore_scan();
+    while app.get_found_games().row_count() == 0 {
+        events.recv_timeout(Duration::from_secs(5)).unwrap()();
+    }
+    assert!(!app.get_scanning());
+    assert!(app.get_scan_message().contains("прошлом поиске"));
+    assert!(lock_games(&shared).profile.local_games.is_empty());
+    draw(window);
+    capture(window, "storage-restored");
+    click(window, 1110., 110.);
+    draw(window);
+    assert_eq!(app.get_found_games().row_count(), 1);
+    capture(window, "storage-collapsed");
     let found = app.get_found_games();
     let mut example = found.row_data(0).unwrap();
     assert!(PathBuf::from(example.path.as_str()).starts_with(&root));
@@ -1600,6 +1693,14 @@ fn storage_workflow(window: &MinimalSoftwareWindow, events: &Receiver<Event>) {
     window.set_size(PhysicalSize::new(1220, 790));
     app.set_found_games(found);
     app.set_storage_groups(volumes.clone());
+    // Re-open the review just as a user returning to the tab would.
+    select_section(&app, Section::Settings);
+    draw(window);
+    select_section(&app, Section::Storage);
+    app.invoke_restore_scan();
+    while app.get_found_games().row_count() == 0 {
+        events.recv_timeout(Duration::from_secs(5)).unwrap()();
+    }
     app.invoke_accept_found(-1);
     assert!(!app.get_adding_found());
     draw(window);
@@ -1634,6 +1735,14 @@ fn storage_workflow(window: &MinimalSoftwareWindow, events: &Receiver<Event>) {
     assert_eq!(saved.custom, theme::custom(&app));
     assert_eq!(saved.local_games.len(), 1);
     assert_eq!(saved.local_games.values().next().unwrap().size_on_disk, 13);
+    let mut restarted = Catalog {
+        profile: saved,
+        ..Default::default()
+    };
+    restarted.replace_scan(Vec::new());
+    assert_eq!(restarted.games.len(), 1);
+    assert_eq!(restarted.games[0].name, "Journey");
+    assert_eq!(restarted.games[0].size_on_disk, 13);
     fs::remove_dir_all(&folder).unwrap();
 }
 
@@ -1669,6 +1778,20 @@ fn exercise_navigation(app: &AppWindow, window: &MinimalSoftwareWindow) {
     }
     capture(window, "couch");
     assert!(app.get_controller_active());
+    assert_eq!(app.get_game_columns(), 1);
+    click(window, 1155., 395.);
+    draw(window);
+    assert_eq!(app.get_focused_id(), 3);
+    click(window, 1155., 395.);
+    draw(window);
+    assert_eq!(app.get_focused_id(), 1);
+    click(window, 275., 395.);
+    draw(window);
+    assert_eq!(app.get_focused_id(), 3);
+    key(window, Key::LeftArrow);
+    assert_eq!(app.get_focused_id(), 2);
+    assert!(!app.get_details_open());
+    assert!(receive.try_recv().is_err());
     key(window, Key::Return);
     assert_eq!(app.get_selected_game().app_id, 2);
     window.dispatch_event(WindowEvent::KeyPressRepeated {
@@ -1745,7 +1868,45 @@ fn exercise_home(app: &AppWindow, window: &MinimalSoftwareWindow, shared: &Share
             .unwrap();
         }
     };
+    app.set_friends_enabled(false);
+    app.invoke_rebuild();
+    let clean = app.get_home_data();
+    assert_eq!(clean.blocks.row_count(), 4);
+    assert_eq!(
+        clean.visible.iter().collect::<Vec<_>>(),
+        [
+            HomeKind::Recent,
+            HomeKind::Downloads,
+            HomeKind::Notes,
+            HomeKind::Collection
+        ]
+    );
+    for (width, height) in [(1220, 790), (780, 540)] {
+        window.set_size(PhysicalSize::new(width, height));
+        render(&format!("home-active-{width}"));
+        lock_games(shared).remaining.clear();
+        app.invoke_rebuild();
+        assert!(app
+            .get_home_data()
+            .downloads
+            .contains("Нет активных загрузок"));
+        render(&format!("home-idle-{width}"));
+        lock_games(shared).remaining.insert(99, 2_147_483_648);
+        app.invoke_rebuild();
+    }
+    app.invoke_edit(Edit::BlockUp, 2, "".into());
+    assert_eq!(
+        app.get_home_data().blocks.row_data(1).unwrap().kind,
+        HomeKind::Notes
+    );
+    app.invoke_edit(Edit::BlockDown, 1, "".into());
+    app.invoke_edit(Edit::ToggleBlock, 2, "".into());
+    assert_eq!(app.get_home_data().visible.row_count(), 3);
+    assert!(!app.get_home_data().blocks.row_data(2).unwrap().shown);
+    app.invoke_edit(Edit::ToggleBlock, 2, "".into());
+    window.set_size(PhysicalSize::new(1220, 790));
     app.set_friends_enabled(true);
+    app.invoke_rebuild();
     render("home");
     let (send, receive) = channel();
     app.on_game_clicked(move |id| send.send(id).unwrap());
